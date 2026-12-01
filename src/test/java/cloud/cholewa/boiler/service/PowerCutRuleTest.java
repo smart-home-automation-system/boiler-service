@@ -51,7 +51,8 @@ class PowerCutRuleTest {
             false, 5, Duration.ofMinutes(5), Duration.ofMinutes(10), Duration.ofMinutes(30)), clock);
         clock.advance(PROPERTIES.warmUp());
 
-        assertThat(hungPasses(4)).allMatch(judgement -> judgement.verdict() == PowerCutJudgement.Verdict.NONE);
+        assertThat(hungPasses(4)).hasSize(4)
+            .allMatch(judgement -> judgement.verdict() == PowerCutJudgement.Verdict.NONE);
         assertThat(hungPass()).isEqualTo(PowerCutJudgement.due(5, 1));
     }
 
@@ -63,7 +64,8 @@ class PowerCutRuleTest {
         sut.recordGuardOutput(true);
         assertThat(closePass()).isEqualTo(PowerCutJudgement.none());
 
-        assertThat(hungPasses(2)).allMatch(judgement -> judgement.verdict() == PowerCutJudgement.Verdict.NONE);
+        assertThat(hungPasses(2)).hasSize(2)
+            .allMatch(judgement -> judgement.verdict() == PowerCutJudgement.Verdict.NONE);
         assertThat(hungPass()).isEqualTo(PowerCutJudgement.due(3, 1));
     }
 
@@ -123,7 +125,8 @@ class PowerCutRuleTest {
     void should_hold_the_cut_while_the_service_warms_up() {
         sut = new PowerCutRule(PROPERTIES, clock);
 
-        assertThat(hungPasses(2)).allMatch(judgement -> judgement.verdict() == PowerCutJudgement.Verdict.NONE);
+        assertThat(hungPasses(2)).hasSize(2)
+            .allMatch(judgement -> judgement.verdict() == PowerCutJudgement.Verdict.NONE);
         assertThat(hungPasses(3)).containsExactly(
             PowerCutJudgement.held(3, "the service runs for less than 5 min"),
             PowerCutJudgement.held(4, "the service runs for less than 5 min"),
@@ -139,8 +142,9 @@ class PowerCutRuleTest {
 
         final List<PowerCutJudgement> waiting = hungPasses(9);
 
-        assertThat(waiting.subList(0, 2)).allMatch(judgement -> judgement.verdict() == PowerCutJudgement.Verdict.NONE);
-        assertThat(waiting.subList(2, 9)).allMatch(
+        assertThat(waiting.subList(0, 2)).hasSize(2)
+            .allMatch(judgement -> judgement.verdict() == PowerCutJudgement.Verdict.NONE);
+        assertThat(waiting.subList(2, 9)).hasSize(7).allMatch(
             judgement -> "the next attempt is allowed at 10:17".equals(judgement.reason()));
         assertThat(hungPass()).isEqualTo(PowerCutJudgement.due(10, 2));
     }
@@ -152,7 +156,7 @@ class PowerCutRuleTest {
 
         final List<PowerCutJudgement> waiting = hungPasses(29);
 
-        assertThat(waiting.subList(2, 29)).allMatch(
+        assertThat(waiting.subList(2, 29)).hasSize(27).allMatch(
             judgement -> "the next attempt is allowed at 10:47".equals(judgement.reason()));
         assertThat(hungPass()).isEqualTo(PowerCutJudgement.due(30, 3));
     }
@@ -163,7 +167,7 @@ class PowerCutRuleTest {
 
         final List<PowerCutJudgement> afterwards = hungPasses(120);
 
-        assertThat(afterwards).noneMatch(PowerCutJudgement::isDue);
+        assertThat(afterwards).hasSize(120).noneMatch(PowerCutJudgement::isDue);
         assertThat(afterwards.get(119).reason()).isEqualTo("the limit of 3 attempts in this outage is used up");
         assertThat(sut.cutsUsedUp()).isTrue();
     }
