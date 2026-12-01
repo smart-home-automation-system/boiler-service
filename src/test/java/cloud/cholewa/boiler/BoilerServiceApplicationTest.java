@@ -1,7 +1,9 @@
 package cloud.cholewa.boiler;
 
 import cloud.cholewa.boiler.client.ShellyClient;
+import cloud.cholewa.boiler.config.PowerGuardProperties;
 import cloud.cholewa.boiler.config.ShellyMonitorProperties;
+import cloud.cholewa.boiler.service.PowerCutRule;
 import cloud.cholewa.boiler.service.PowerGuardAvailabilityMonitor;
 import cloud.cholewa.boiler.service.ShellyAvailabilityMonitor;
 import cloud.cholewa.commons.notification.NotificationProperties;
@@ -51,6 +53,10 @@ class BoilerServiceApplicationTest {
     private PowerGuardAvailabilityMonitor powerGuardAvailabilityMonitor;
     @Autowired
     private ShellyClient shellyClient;
+    @Autowired
+    private PowerCutRule powerCutRule;
+    @Autowired
+    private PowerGuardProperties powerGuardProperties;
 
     @Test
     void contextLoads() {
@@ -134,6 +140,23 @@ class BoilerServiceApplicationTest {
         assertThat(ReflectionTestUtils.getField(shellyClient, "guardListener")).isSameAs(powerGuardAvailabilityMonitor);
         assertThat(ReflectionTestUtils.getField(powerGuardAvailabilityMonitor, "notificationPublisher"))
             .isSameAs(publisher);
+    }
+
+    //HAS-559: the rule of the power cut hears every call of the Pro 4, and the reminder of the Pro 4 asks it
+    @Test
+    void should_tell_the_rule_of_the_power_cut_about_the_calls_of_the_pro_4() {
+        assertThat(ReflectionTestUtils.getField(shellyClient, "cutListener")).isSameAs(powerCutRule);
+        assertThat(ReflectionTestUtils.getField(shellyAvailabilityMonitor, "powerCutRule")).isSameAs(powerCutRule);
+    }
+
+    //the limits of application.yaml, and a dry run: the guard is never switched by this release
+    @Test
+    void should_decide_the_power_cut_in_a_dry_run_with_the_limits_of_the_task() {
+        assertThat(powerGuardProperties.enabled()).isFalse();
+        assertThat(powerGuardProperties.silentPasses()).isEqualTo(3);
+        assertThat(powerGuardProperties.warmUp()).isEqualTo(Duration.ofMinutes(5));
+        assertThat(powerGuardProperties.secondAttemptAfter()).isEqualTo(Duration.ofMinutes(10));
+        assertThat(powerGuardProperties.thirdAttemptAfter()).isEqualTo(Duration.ofMinutes(30));
     }
 
     //the guard is read like the Pro 4 is driven: never the real device from a test

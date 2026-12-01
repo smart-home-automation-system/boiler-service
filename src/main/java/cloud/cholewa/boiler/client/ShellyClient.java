@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
+import java.util.List;
 import java.util.function.Predicate;
 
 import static cloud.cholewa.boiler.model.BoilerDeviceType.FURNACE;
@@ -33,17 +34,21 @@ public class ShellyClient {
     //the calls of the Pro 4 and those of its power guard are heard apart: two devices, two monitors
     private final ShellyCallListener callListener;
     private final ShellyCallListener guardListener;
+    //HAS-559: the rule that decides a cut of the power of the Pro 4 hears every call of the Pro 4 as well
+    private final ShellyCallListener cutListener;
 
     public ShellyClient(
         final ShellyConfig shellyConfig,
         final WebClient shellyWebClient,
         @Qualifier("shellyAvailabilityMonitor") final ShellyCallListener callListener,
-        @Qualifier("powerGuardAvailabilityMonitor") final ShellyCallListener guardListener
+        @Qualifier("powerGuardAvailabilityMonitor") final ShellyCallListener guardListener,
+        @Qualifier("powerCutRule") final ShellyCallListener cutListener
     ) {
         this.shellyConfig = shellyConfig;
         this.shellyWebClient = shellyWebClient;
         this.callListener = callListener;
         this.guardListener = guardListener;
+        this.cutListener = cutListener;
     }
 
     //HAS-558: only ever a read - the guard is never switched here. The same WebClient and timeouts as the Pro 4
@@ -54,7 +59,12 @@ public class ShellyClient {
             .retrieve()
             .bodyToMono(SwitchStatus.class)
             .transform(call -> watched(
-                call, guardListener, ShellyCall.STATUS, GUARD_HAS_OUTPUT, "Error fetching power guard status"));
+                call,
+                List.of(guardListener),
+                ShellyCall.STATUS,
+                GUARD_HAS_OUTPUT,
+                "Error fetching power guard status"
+            ));
     }
 
     public Mono<ShellyPro4StatusResponse> getWaterPumpStatus() {
@@ -117,21 +127,21 @@ public class ShellyClient {
             .transform(call -> watched(call, ShellyCall.COMMAND, HAS_STATE, "Error controlling furnace"));
     }
 
-    //what every call to the device has in common: the listener hears how it ended and which kind
-    //of call it was, and a failure leaves as a BoilerException with a fixed text, the cause
-    //staying in the log
+    //what every call to the device has in common: its listeners hear how it ended - silent or answered
+    //(HAS-559) - and which kind of call it was, and a failure leaves as a BoilerException with a fixed
+    //text, the cause staying in the log
     private <T> Mono<T> watched(
         final Mono<T> call,
         final ShellyCall kind,
         final Predicate<T> isAnswer,
         final String failure
     ) {
-        return watched(call, callListener, kind, isAnswer, failure);
+        return watched(call, List.of(callListener, cutListener), kind, isAnswer, failure);
     }
 
     private <T> Mono<T> watched(
         final Mono<T> call,
-        final ShellyCallListener listener,
+        final List<ShellyCallListener> listeners,
         final ShellyCall kind,
         final Predicate<T> isAnswer,
         final String failure
@@ -142,10 +152,11 @@ public class ShellyClient {
             //neither an answer nor an error, so nobody would ever hear that the device stopped
             //saying anything of use
             .switchIfEmpty(Mono.error(() -> new IllegalStateException("Not the answer of a Shelly")))
-            .doOnNext(answer -> listener.recordAnswer(kind))
+            .doOnNext(answer -> listeners.forEach(listener -> listener.recordAnswer(kind)))
             .doOnError(throwable -> {
                 log.error(failure, throwable);
-                listener.recordFailure(kind);
+                final CallFailure callFailure = CallFailure.of(throwable);
+                listeners.forEach(listener -> listener.recordFailure(kind, callFailure));
             })
             .onErrorMap(throwable -> new BoilerException(failure));
     }

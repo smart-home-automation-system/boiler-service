@@ -12,6 +12,7 @@ public interface ShellyCallListener {
     /**
      * A call of this kind failed: no connection, no answer in time, an error status, or an answer
      * that is not one - an empty body, something that does not decode, JSON of another shape.
+     * {@code failure} tells a device that said nothing from one that answered wrongly (HAS-559).
      */
-    void recordFailure(ShellyCall call);
+    void recordFailure(ShellyCall call, CallFailure failure);
 }

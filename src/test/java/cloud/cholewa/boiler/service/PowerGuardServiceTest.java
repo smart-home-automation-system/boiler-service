@@ -16,6 +16,7 @@ import reactor.test.StepVerifier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
@@ -25,13 +26,16 @@ class PowerGuardServiceTest {
     @Mock(answer = Answers.RETURNS_SMART_NULLS)
     private ShellyClient shellyClient;
 
+    @Mock(answer = Answers.RETURNS_SMART_NULLS)
+    private PowerCutRule powerCutRule;
+
     private final BoilerConfig boilerConfig = new BoilerConfig();
 
     private PowerGuardService sut;
 
     @BeforeEach
     void setUp() {
-        sut = new PowerGuardService(boilerConfig, shellyClient);
+        sut = new PowerGuardService(boilerConfig, shellyClient, powerCutRule);
     }
 
     @Test
@@ -42,6 +46,16 @@ class PowerGuardServiceTest {
 
         assertThat(boilerConfig.getPowerGuard().isWorking()).isTrue();
         assertThat(boilerConfig.getPowerGuard().getLastMessage().getMessage()).isEqualTo("Power guard status read");
+    }
+
+    //HAS-559: the rule of the power cut hears the relay the guard answered - a cut is judged on a guard that is on
+    @Test
+    void should_tell_the_rule_of_the_power_cut_the_relay_of_the_guard() {
+        when(shellyClient.getPowerGuardStatus()).thenReturn(Mono.just(new SwitchStatus().output(false)));
+
+        sut.readPowerGuard().as(StepVerifier::create).verifyComplete();
+
+        verify(powerCutRule).recordGuardOutput(false);
     }
 
     //a read only: the guard is never switched by this task
@@ -69,5 +83,6 @@ class PowerGuardServiceTest {
 
         assertThat(boilerConfig.getPowerGuard().isWorking()).isTrue();
         assertThat(boilerConfig.getPowerGuard().getLastMessage()).isSameAs(lastRead);
+        verifyNoInteractions(powerCutRule);
     }
 }

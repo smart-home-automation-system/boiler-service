@@ -3,6 +3,7 @@ package cloud.cholewa.boiler.cron;
 import cloud.cholewa.boiler.client.HeatingClient;
 import cloud.cholewa.boiler.client.WaterClient;
 import cloud.cholewa.boiler.service.BoilerService;
+import cloud.cholewa.boiler.service.PowerCutService;
 import cloud.cholewa.boiler.service.PowerGuardAvailabilityMonitor;
 import cloud.cholewa.boiler.service.ShellyAvailabilityMonitor;
 import cloud.cholewa.commons.scheduling.ScheduledPass;
@@ -34,16 +35,21 @@ public class StatusCron {
     private final BoilerService boilerService;
     private final ShellyAvailabilityMonitor shellyAvailabilityMonitor;
     private final PowerGuardAvailabilityMonitor powerGuardAvailabilityMonitor;
+    private final PowerCutService powerCutService;
 
     //The reports close the pass of the monitors even when the bound cut the pass: inside the bound they would
     //be cancelled with it, and the calls of the cut pass would be counted into the next one. Each is bounded
-    //on its own (30 s) and signals no error; the two run together, so the end of the pass waits 30 s at most
+    //on its own (30 s) and signals no error; the two run together, so the end of the pass waits 30 s at most.
+    //Then the decision on the power of the Pro 4 (HAS-559), bounded at 30 s and signalling no error as well:
+    //after the reports, so an alert about the Pro 4 is never held up by it
     @Scheduled(fixedDelayString = "PT1m", initialDelayString = "PT10s")
     public Mono<Void> updateStatus() {
         return ScheduledPass.bounded("boiler control pass", LIMIT, this::controlPass)
             //after the devices, never before: by now the monitors have heard how every call of this
             //pass ended. They read the time and their state at subscription and signal no error
-            .then(Mono.when(shellyAvailabilityMonitor.report(), powerGuardAvailabilityMonitor.report()));
+            .then(Mono.when(shellyAvailabilityMonitor.report(), powerGuardAvailabilityMonitor.report()))
+            //deferred in the service: the rule closes the pass at subscription
+            .then(powerCutService.decide());
     }
 
     private Mono<Void> controlPass() {

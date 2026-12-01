@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import cloud.cholewa.boiler.client.CallFailure;
 import cloud.cholewa.boiler.client.ShellyCall;
 import cloud.cholewa.boiler.config.ShellyMonitorProperties;
 import cloud.cholewa.commons.notification.NotificationPublishException;
@@ -43,6 +44,8 @@ class ShellyAvailabilityMonitorTest {
 
     @Mock
     private NotificationPublisher notificationPublisher;
+    @Mock
+    private PowerCutRule powerCutRule;
 
     //22:00 in Warsaw
     private final MovableClock clock = new MovableClock(Instant.parse("2026-10-06T20:00:00Z"));
@@ -54,7 +57,8 @@ class ShellyAvailabilityMonitorTest {
         sut = new ShellyAvailabilityMonitor(
             notificationPublisher,
             new ShellyMonitorProperties(Duration.ofMinutes(5), Duration.ofHours(1)),
-            clock
+            clock,
+            powerCutRule
         );
     }
 
@@ -301,6 +305,25 @@ class ShellyAvailabilityMonitorTest {
         verifyNoMoreInteractions(notificationPublisher);
     }
 
+    //HAS-559: once no automatic cut of its power is left, the reminder says so - the alert does not
+    @Test
+    void should_say_in_the_reminder_that_the_power_cuts_are_used_up() {
+        when(notificationPublisher.publishAlert(anyString())).thenReturn(Mono.empty());
+        when(notificationPublisher.publishReminder(anyString())).thenReturn(Mono.empty());
+        when(powerCutRule.cutsUsedUp()).thenReturn(true);
+
+        failedPass();
+        after(Duration.ofMinutes(5));
+        failedPass();
+        after(Duration.ofHours(1));
+        failedPass();
+
+        verify(notificationPublisher).publishAlert(ALERT_AFTER_5_MIN);
+        verify(notificationPublisher).publishReminder("The Shelly in the boiler room is still failing calls -"
+            + " since 2026-10-06 22:00 (1 h 5 min)." + CONSEQUENCE + " The limit of automatic power cuts is used up.");
+        verifyNoMoreInteractions(notificationPublisher);
+    }
+
     @Test
     void should_tell_once_when_a_reported_device_works_again() {
         when(notificationPublisher.publishAlert(anyString())).thenReturn(Mono.empty());
@@ -396,7 +419,7 @@ class ShellyAvailabilityMonitorTest {
 
         failedPass();
         after(Duration.ofMinutes(5));
-        sut.recordFailure(ShellyCall.STATUS);
+        sut.recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
 
         sut.report().as(StepVerifier::create).verifyComplete();
     }
@@ -408,7 +431,7 @@ class ShellyAvailabilityMonitorTest {
 
         failedPass();
         after(Duration.ofMinutes(5));
-        sut.recordFailure(ShellyCall.STATUS);
+        sut.recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
 
         StepVerifier.withVirtualTime(() -> sut.report())
             .expectSubscription()
@@ -448,13 +471,13 @@ class ShellyAvailabilityMonitorTest {
         final Mono<Void> scheduled = sut.report();
 
         scheduled.as(StepVerifier::create).verifyComplete();
-        sut.recordFailure(ShellyCall.STATUS);
+        sut.recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
         scheduled.as(StepVerifier::create).verifyComplete();
 
         verifyNoInteractions(notificationPublisher);
 
         after(Duration.ofMinutes(5));
-        sut.recordFailure(ShellyCall.STATUS);
+        sut.recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
         scheduled.as(StepVerifier::create).verifyComplete();
 
         verify(notificationPublisher).publishAlert(ALERT_AFTER_5_MIN);
@@ -468,7 +491,7 @@ class ShellyAvailabilityMonitorTest {
     }
 
     private void failedPass() {
-        sut.recordFailure(ShellyCall.STATUS);
+        sut.recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
         report();
     }
 
@@ -480,7 +503,7 @@ class ShellyAvailabilityMonitorTest {
     //what a device answering its status and refusing a command looks like
     private void mixedPass() {
         sut.recordAnswer(ShellyCall.STATUS);
-        sut.recordFailure(ShellyCall.COMMAND);
+        sut.recordFailure(ShellyCall.COMMAND, CallFailure.SILENT);
         sut.recordAnswer(ShellyCall.STATUS);
         report();
     }
