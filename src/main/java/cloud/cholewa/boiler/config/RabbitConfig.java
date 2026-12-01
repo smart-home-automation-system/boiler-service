@@ -1,7 +1,7 @@
 package cloud.cholewa.boiler.config;
 
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.amqp.autoconfigure.RabbitTemplateCustomizer;
+import org.springframework.boot.rabbitmq.autoconfigure.RabbitTemplateCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 

@@ -21,6 +21,7 @@ public class BoilerService {
     private final WaterPumpService waterPumpService;
     private final HeatingPumpService heatingPumpService;
     private final FurnaceService furnaceService;
+    private final PowerGuardService powerGuardService;
 
     public Mono<BoilerStatusReply> getBoilerStatus() {
         return Mono.fromCallable(() -> boilerStatusMapper.toBoilerStatusReply(boilerConfig))
@@ -33,7 +34,9 @@ public class BoilerService {
     ) {
         return waterPumpService.controlPump(waterSystemActiveReply).onErrorResume(skip("hot water pump"))
             .then(heatingPumpService.controlPump(heatingSystemActiveReply).onErrorResume(skip("heating pump")))
-            .then(furnaceService.controlFurnace().onErrorResume(skip("furnace")));
+            .then(furnaceService.controlFurnace().onErrorResume(skip("furnace")))
+            //last, after the three devices (HAS-558): a slow or failing guard never delays or cancels them
+            .then(powerGuardService.readPowerGuard().onErrorResume(skip("power guard")));
     }
 
     /**

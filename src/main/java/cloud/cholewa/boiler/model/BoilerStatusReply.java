@@ -12,4 +12,6 @@ import java.util.Map;
 public class BoilerStatusReply {
     private DeviceStatusReply furnace;
     private Map<String, DeviceStatusReply> pumps;
+    //left out until the guard was read once (HAS-558)
+    private PowerGuardReply powerGuard;
 }

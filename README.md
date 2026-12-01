@@ -13,7 +13,7 @@
 
 ![GitHub top language](https://img.shields.io/github/languages/top/smart-home-automation-system/boiler-service?style=plastic)
 ![Java](https://img.shields.io/badge/java-21-yellow?style=plastic)
-![SpringBoot](https://img.shields.io/badge/SpringBoot-4.1.2-blue?style=plastic)
+![SpringBoot](https://img.shields.io/badge/SpringBoot-4.2.0-blue?style=plastic)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=smart-home-automation-system_boiler-service&metric=coverage)](https://sonarcloud.io/summary/new_code?id=smart-home-automation-system_boiler-service)
 [![Lines of Code](https://sonarcloud.io/api/project_badges/measure?project=smart-home-automation-system_boiler-service&metric=ncloc)](https://sonarcloud.io/summary/new_code?id=smart-home-automation-system_boiler-service)
 
@@ -57,6 +57,11 @@ connection, a timeout, an error status or an answer that is not one, in every co
 (`reminder-interval`) for as long as that lasts, and publishes one info when the device is
 proven to work again — see [Messaging](#messaging).
 
+The Pro 4 is powered through a **power guard** — a Shelly Plus 1PM in series before it, whose relay can
+cut the power of a hung Pro 4 for 15 s. Every control pass ends with a read of the guard, after the three
+devices, so a slow or failing guard never delays them (HAS-558; the service only reads it — cutting is a
+later task). The guard is watched the same way as the Pro 4, with messages of its own.
+
 ## Run locally
 
 ```bash
@@ -76,9 +81,9 @@ mvn spring-boot:run -Dspring-boot.run.profiles=local
 > turns them back on within a minute. Override `shelly.actor.pro.boiler.host` unless that is
 > what you want.
 
-No database. Outbound traffic is HTTP to the Shelly Pro 4 in the boiler room and to the two
+No database. Outbound traffic is HTTP to the Shelly Pro 4 in the boiler room, to its power guard and to the two
 sibling services, plus RabbitMQ for the notifications. The addresses come from the
-`shelly.actor`, `internal.service.*` and `spring.rabbitmq.*` properties; the `local` profile
+`shelly.actor.*` (`pro.boiler`, `plus.guard`), `internal.service.*` and `spring.rabbitmq.*` properties; the `local` profile
 points `heating-service`, `water-service` and the broker at `localhost` (6002, 6006, 5672).
 The broker password (`rabbitmq-password`) has no default in the cluster: **without it, or with
 an empty one, the service does not start** and says so (`cholewa.required-properties`). The `local`
@@ -97,7 +102,7 @@ outside the cluster the service is reached through `api-gateway-service`, which 
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/home/boiler/status` | Current state of the furnace and of both pumps (`hot_water`, `heating`) — each with its working flag and the timestamped message describing the last change; a device the loop has not touched yet comes back as `{"working": false}`, without the message |
+| `GET` | `/home/boiler/status` | Current state of the furnace and of both pumps (`hot_water`, `heating`) — each with its working flag and the timestamped message describing the last change; a device the loop has not touched yet comes back as `{"working": false}`, without the message; `powerGuard` (`output` — the relay that feeds the Pro 4 — and the time of the last read in `lastMessage`) once the guard was read, left out before that |
 
 Actuator endpoints, including the `readiness` and `liveness` health groups used by the
 Kubernetes probes, live on the management port, not on the application one.
@@ -113,6 +118,7 @@ exchange, its queues and bindings are pre-declared by the RabbitMQ infrastructur
 | calls to the Shelly have been failing for `offline-after` (5 min), in every pass | `category=alert`, `level=error` | plain text: since when its calls fail, and that the furnace and the pumps are not being controlled |
 | they still fail, every `reminder-interval` (1 h) | `category=alert`, `level=warn` | plain text, the same with the time that has passed |
 | a reported device gets through a pass in which what had failed works again — or it answers and nothing has failed for `offline-after` | `category=info`, `level=info` | plain text: from when to when its calls failed |
+| the reads of the power guard have been failing for `offline-after` (5 min), in every pass; a reminder every `reminder-interval`; an info when it answers again | the same as for the Pro 4 | plain text naming the power guard: the Shelly of the furnace cannot be restarted automatically |
 
 Every message also carries `env` (`prod`, `dev` in the `local` profile), the other header the
 exchange routes by. A notification counts as sent only when the broker confirmed it **and**

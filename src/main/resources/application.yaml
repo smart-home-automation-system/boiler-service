@@ -100,6 +100,11 @@ shelly:
         furnace: 0
         hot-water: 1
         heating: 2
+    # the power guard of the Pro 4 above (HAS-558): a Plus 1PM in series before it, read in every pass,
+    # never switched by this service yet. The address is reserved in UniFi
+    plus.guard:
+      host: 10.78.30.237
+      port: 80
 
 logbook:
   format:
@@ -167,6 +172,9 @@ spring:
 shelly:
   actor:
     pro.boiler:
+      host: localhost
+      port: 1
+    plus.guard:
       host: localhost
       port: 1
 

@@ -68,5 +68,21 @@ class BoilerStatusMapperTest {
         assertThat(result.getFurnace().getLastMessageReply()).isNull();
         assertThat(result.getPumps().get(BoilerDeviceType.HOT_WATER.name().toLowerCase()).getLastMessageReply()).isNull();
         assertThat(result.getPumps().get(BoilerDeviceType.HEATING.name().toLowerCase()).getLastMessageReply()).isNull();
+        //HAS-558: an unread guard is left out, never shown as off
+        assertThat(result.getPowerGuard()).isNull();
+    }
+
+    @Test
+    void should_map_the_power_guard_once_it_was_read() {
+        BoilerConfig boilerConfig = new BoilerConfig();
+        boilerConfig.getPowerGuard().setWorking(true);
+        boilerConfig.getPowerGuard().setLastMessage(new LastMessage("Power guard status read"));
+
+        BoilerStatusReply result = sut.toBoilerStatusReply(boilerConfig);
+
+        assertThat(result.getPowerGuard()).isNotNull();
+        assertThat(result.getPowerGuard().isOutput()).isTrue();
+        assertThat(result.getPowerGuard().getLastMessage().getMessage()).isEqualTo("Power guard status read");
+        assertThat(result.getPowerGuard().getLastMessage().getTimestamp()).isNotNull();
     }
 }
