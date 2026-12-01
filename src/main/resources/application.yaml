@@ -87,6 +87,16 @@ boiler:
     # household is told - a restart or a firmware update of the device fits in
     offline-after: 5m
     reminder-interval: 1h
+  # when the power of a hung Pro 4 is cut through its power guard (HAS-559): the Pro 4 silent to every call for
+  # silent-passes passes in a row, the guard on and answering, the pod up for warm-up. A bare duration is minutes.
+  # A dry run: "enabled" is false and refused otherwise - the service reports "would cut the power now", the cut
+  # itself is HAS-560
+  power-guard:
+    enabled: false
+    silent-passes: 3
+    warm-up: 5m
+    second-attempt-after: 10m
+    third-attempt-after: 30m
 
 shelly:
   # shelly-client >= 2.0.0 brings its own clients and MQTT decoder; this service keeps its ShellyClient

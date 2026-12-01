@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import cloud.cholewa.boiler.client.CallFailure;
 import cloud.cholewa.boiler.client.ShellyCall;
 import cloud.cholewa.boiler.config.ShellyMonitorProperties;
 import cloud.cholewa.commons.notification.NotificationPublisher;
@@ -57,6 +58,8 @@ class ShellyAvailabilityMonitorPublishingTest {
         + " 2026-10-06 22:00 (5 min). The furnace and the pumps may not be controlled.";
 
     @Mock
+    private PowerCutRule powerCutRule;
+    @Mock
     private RabbitOperations rabbitOperations;
     @Captor
     private ArgumentCaptor<Message> messageCaptor;
@@ -71,7 +74,8 @@ class ShellyAvailabilityMonitorPublishingTest {
         sut = new ShellyAvailabilityMonitor(
             new NotificationPublisher(rabbitOperations, "notification", "dev", Duration.ofSeconds(10)),
             new ShellyMonitorProperties(Duration.ofMinutes(5), Duration.ofHours(1)),
-            clock
+            clock,
+            powerCutRule
         );
     }
 
@@ -96,7 +100,7 @@ class ShellyAvailabilityMonitorPublishingTest {
         alertIsDue();
         report();
         clock.advance(Duration.ofHours(1));
-        sut.recordFailure(ShellyCall.STATUS);
+        sut.recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
         report();
 
         verify(rabbitOperations, times(2))
@@ -143,7 +147,7 @@ class ShellyAvailabilityMonitorPublishingTest {
         alertIsDue();
         report();
         clock.advance(Duration.ofMinutes(1));
-        sut.recordFailure(ShellyCall.STATUS);
+        sut.recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
         report();
 
         verify(rabbitOperations, times(1))
@@ -198,7 +202,7 @@ class ShellyAvailabilityMonitorPublishingTest {
                 + " within PT10S");
 
         clock.advance(Duration.ofMinutes(1));
-        sut.recordFailure(ShellyCall.STATUS);
+        sut.recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
         brokerAnswers(confirmedFromTheConnectionThread());
         report();
 
@@ -214,7 +218,7 @@ class ShellyAvailabilityMonitorPublishingTest {
         alertIsDue();
         report();
         clock.advance(Duration.ofMinutes(1));
-        sut.recordFailure(ShellyCall.STATUS);
+        sut.recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
         report();
 
         assertThat(errors(logs)).containsExactly(NOT_PUBLISHED + failure, NOT_PUBLISHED + failure);
@@ -228,10 +232,10 @@ class ShellyAvailabilityMonitorPublishingTest {
 
     //two failed passes five minutes apart; the report of the second one is left to the test
     private void alertIsDue() {
-        sut.recordFailure(ShellyCall.STATUS);
+        sut.recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
         report();
         clock.advance(Duration.ofMinutes(5));
-        sut.recordFailure(ShellyCall.STATUS);
+        sut.recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
     }
 
     private void report() {

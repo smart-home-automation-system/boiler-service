@@ -11,6 +11,7 @@ import cloud.cholewa.shelly.model.ShellyPro4StatusResponse;
 import lombok.SneakyThrows;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
+import mockwebserver3.SocketEffect;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,9 +19,13 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.netty.http.client.HttpClient;
 import reactor.test.StepVerifier;
+
+import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
@@ -34,6 +39,7 @@ class ShellyClientTest {
 
     private final ShellyCallListener callListener = mock(ShellyCallListener.class);
     private final ShellyCallListener guardListener = mock(ShellyCallListener.class);
+    private final ShellyCallListener cutListener = mock(ShellyCallListener.class);
     private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
 
     private MockWebServer mockWebServer;
@@ -57,7 +63,7 @@ class ShellyClientTest {
         ReflectionTestUtils.setField(config, "guardHost", mockWebServer.getHostName());
         ReflectionTestUtils.setField(config, "guardPort", mockWebServer.getPort());
 
-        sut = new ShellyClient(config, WebClient.create(), callListener, guardListener);
+        sut = new ShellyClient(config, WebClient.create(), callListener, guardListener, cutListener);
     }
 
     @AfterEach
@@ -109,7 +115,7 @@ class ShellyClientTest {
                 .isInstanceOf(BoilerException.class)
                 .hasMessage("Error fetching power guard status"));
 
-        verify(guardListener).recordFailure(ShellyCall.STATUS);
+        verify(guardListener).recordFailure(ShellyCall.STATUS, CallFailure.ANSWERED);
         verifyNoMoreInteractions(guardListener);
         verifyNoInteractions(callListener);
         assertThat(logs.list)
@@ -129,7 +135,7 @@ class ShellyClientTest {
 
         sut.getPowerGuardStatus().as(StepVerifier::create).verifyError(BoilerException.class);
 
-        verify(guardListener).recordFailure(ShellyCall.STATUS);
+        verify(guardListener).recordFailure(ShellyCall.STATUS, CallFailure.ANSWERED);
         verifyNoMoreInteractions(guardListener);
     }
 
@@ -139,7 +145,7 @@ class ShellyClientTest {
 
         sut.getPowerGuardStatus().as(StepVerifier::create).verifyError(BoilerException.class);
 
-        verify(guardListener).recordFailure(ShellyCall.STATUS);
+        verify(guardListener).recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
         verifyNoInteractions(callListener);
     }
 
@@ -153,7 +159,7 @@ class ShellyClientTest {
 
         sut.getFurnaceStatus().as(StepVerifier::create).verifyError(BoilerException.class);
 
-        verify(callListener).recordFailure(ShellyCall.STATUS);
+        verify(callListener).recordFailure(ShellyCall.STATUS, CallFailure.ANSWERED);
         verifyNoInteractions(guardListener);
     }
 
@@ -182,7 +188,7 @@ class ShellyClientTest {
 
         sut.getFurnaceStatus().as(StepVerifier::create).verifyError(BoilerException.class);
 
-        verify(callListener).recordFailure(ShellyCall.STATUS);
+        verify(callListener).recordFailure(ShellyCall.STATUS, CallFailure.ANSWERED);
         verifyNoMoreInteractions(callListener);
     }
 
@@ -198,7 +204,7 @@ class ShellyClientTest {
 
         sut.getHeatingPumpStatus().as(StepVerifier::create).verifyError(BoilerException.class);
 
-        verify(callListener).recordFailure(ShellyCall.STATUS);
+        verify(callListener).recordFailure(ShellyCall.STATUS, CallFailure.ANSWERED);
         verifyNoMoreInteractions(callListener);
     }
 
@@ -221,8 +227,8 @@ class ShellyClientTest {
         sut.getFurnaceStatus().as(StepVerifier::create).verifyError(BoilerException.class);
         sut.controlFurnace(false).as(StepVerifier::create).verifyError(BoilerException.class);
 
-        verify(callListener).recordFailure(ShellyCall.STATUS);
-        verify(callListener).recordFailure(ShellyCall.COMMAND);
+        verify(callListener).recordFailure(ShellyCall.STATUS, CallFailure.ANSWERED);
+        verify(callListener).recordFailure(ShellyCall.COMMAND, CallFailure.ANSWERED);
         verifyNoMoreInteractions(callListener);
     }
 
@@ -240,7 +246,7 @@ class ShellyClientTest {
                 .isInstanceOf(BoilerException.class)
                 .hasMessage("Error fetching water pump status"));
 
-        verify(callListener).recordFailure(ShellyCall.STATUS);
+        verify(callListener).recordFailure(ShellyCall.STATUS, CallFailure.ANSWERED);
         verifyNoMoreInteractions(callListener);
     }
 
@@ -255,7 +261,7 @@ class ShellyClientTest {
 
         sut.controlHeatingPump(true).as(StepVerifier::create).verifyError(BoilerException.class);
 
-        verify(callListener).recordFailure(ShellyCall.COMMAND);
+        verify(callListener).recordFailure(ShellyCall.COMMAND, CallFailure.ANSWERED);
         verifyNoMoreInteractions(callListener);
     }
 
@@ -265,8 +271,71 @@ class ShellyClientTest {
 
         sut.controlWaterPump(true).as(StepVerifier::create).verifyError(BoilerException.class);
 
-        verify(callListener).recordFailure(ShellyCall.COMMAND);
+        verify(callListener).recordFailure(ShellyCall.COMMAND, CallFailure.SILENT);
         verifyNoMoreInteractions(callListener);
+    }
+
+    //HAS-559: the rule that decides a cut of the power hears every call of the Pro 4, the way it ended included
+    @Test
+    void should_tell_the_rule_of_the_power_cut_about_every_call_of_the_pro_4() {
+        mockWebServer.enqueue(new MockResponse.Builder()
+            .code(HttpStatus.OK.value())
+            .addHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+            .body("{\"ison\": true}")
+            .build()
+        );
+        mockWebServer.enqueue(new MockResponse.Builder()
+            .code(HttpStatus.INTERNAL_SERVER_ERROR.value())
+            .build()
+        );
+
+        sut.controlFurnace(true).as(StepVerifier::create).expectNextCount(1).verifyComplete();
+        sut.getFurnaceStatus().as(StepVerifier::create).verifyError(BoilerException.class);
+
+        verify(cutListener).recordAnswer(ShellyCall.COMMAND);
+        verify(cutListener).recordFailure(ShellyCall.STATUS, CallFailure.ANSWERED);
+        verifyNoMoreInteractions(cutListener);
+    }
+
+    //the guard is no evidence of a hung Pro 4: the rule hears of it from the service that reads it
+    @Test
+    void should_not_tell_the_rule_of_the_power_cut_about_a_call_of_the_guard() {
+        mockWebServer.close();
+
+        sut.getPowerGuardStatus().as(StepVerifier::create).verifyError(BoilerException.class);
+
+        verifyNoInteractions(cutListener);
+    }
+
+    //a connection the device drops before it answers is the silence of a hung Pro 4
+    @Test
+    void should_tell_the_listeners_that_the_device_dropped_the_connection_without_an_answer() {
+        mockWebServer.enqueue(new MockResponse.Builder().onRequestStart(new SocketEffect.CloseSocket()).build());
+
+        sut.getFurnaceStatus().as(StepVerifier::create).verifyError(BoilerException.class);
+
+        verify(callListener).recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
+        verify(cutListener).recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
+    }
+
+    //no answer in time - the response timeout of AppConfig, shortened here - is silence as well
+    @Test
+    void should_tell_the_listeners_that_the_device_did_not_answer_in_time() {
+        final ShellyConfig config = new ShellyConfig();
+        ReflectionTestUtils.setField(config, "boilerHost", mockWebServer.getHostName());
+        ReflectionTestUtils.setField(config, "boilerPort", mockWebServer.getPort());
+        ReflectionTestUtils.setField(config, "relayFurnace", "0");
+        final WebClient slowAnswers = WebClient.builder()
+            .clientConnector(new ReactorClientHttpConnector(
+                HttpClient.create().responseTimeout(Duration.ofMillis(300))))
+            .build();
+        final ShellyClient client = new ShellyClient(config, slowAnswers, callListener, guardListener, cutListener);
+        mockWebServer.enqueue(new MockResponse.Builder().onResponseStart(SocketEffect.Stall.INSTANCE).build());
+
+        client.getFurnaceStatus().as(StepVerifier::create).verifyError(BoilerException.class);
+
+        verify(callListener).recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
+        verify(cutListener).recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
     }
 
     @Test

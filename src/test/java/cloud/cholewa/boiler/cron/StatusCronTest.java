@@ -3,9 +3,11 @@ package cloud.cholewa.boiler.cron;
 import cloud.cholewa.boiler.client.HeatingClient;
 import cloud.cholewa.boiler.client.WaterClient;
 import cloud.cholewa.boiler.service.BoilerService;
+import cloud.cholewa.boiler.service.PowerCutService;
 import cloud.cholewa.boiler.service.PowerGuardAvailabilityMonitor;
 import cloud.cholewa.boiler.service.ShellyAvailabilityMonitor;
 import cloud.cholewa.home.model.SystemActiveReply;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Answers;
@@ -37,9 +39,18 @@ class StatusCronTest {
     private ShellyAvailabilityMonitor shellyAvailabilityMonitor;
     @Mock(answer = Answers.RETURNS_SMART_NULLS)
     private PowerGuardAvailabilityMonitor powerGuardAvailabilityMonitor;
+    @Mock(answer = Answers.RETURNS_SMART_NULLS)
+    private PowerCutService powerCutService;
 
     @InjectMocks
     private StatusCron sut;
+
+    private final PublisherProbe<Void> decision = PublisherProbe.empty();
+
+    @BeforeEach
+    void setUp() {
+        when(powerCutService.decide()).thenReturn(decision.mono());
+    }
 
     @Test
     void should_update_status() {
@@ -74,6 +85,31 @@ class StatusCronTest {
 
         report.assertWasSubscribed();
         guardReport.assertWasSubscribed();
+        decision.assertWasSubscribed();
+    }
+
+    //HAS-559: the decision on the power of the Pro 4 comes after the reports - an alert about the Pro 4 is
+    //never held up by it, and by then the rule has heard every call of the pass
+    @Test
+    void should_decide_on_the_power_of_the_pro_4_after_the_reports() {
+        final PublisherProbe<Void> report = PublisherProbe.empty();
+        final PublisherProbe<Void> guardReport = PublisherProbe.empty();
+        final PublisherProbe<Void> lateDecision = PublisherProbe.empty();
+        when(waterClient.querySystemActive()).thenReturn(Mono.just(SystemActiveReply.builder().active(true).build()));
+        when(heatingClient.querySystemActive()).thenReturn(Mono.just(SystemActiveReply.builder().active(false).build()));
+        when(boilerService.controlBoilerDevices(any(), any())).thenReturn(Mono.empty());
+        when(shellyAvailabilityMonitor.report()).thenReturn(report.mono());
+        when(powerGuardAvailabilityMonitor.report()).thenReturn(guardReport.mono());
+        when(powerCutService.decide()).thenReturn(lateDecision.mono().doOnSubscribe(subscription -> {
+            report.assertWasSubscribed();
+            guardReport.assertWasSubscribed();
+        }));
+
+        sut.updateStatus()
+            .as(StepVerifier::create)
+            .verifyComplete();
+
+        lateDecision.assertWasSubscribed();
     }
 
     //the monitors are asked once the devices were driven: only then have they heard how the calls of
@@ -145,6 +181,8 @@ class StatusCronTest {
 
         report.assertWasSubscribed();
         guardReport.assertWasSubscribed();
+        //the rule closes its pass as well, or the calls of the cut pass were counted into the next one
+        decision.assertWasSubscribed();
     }
 
     //Spring calls the method once and subscribes to the same Mono for every run: the pass is built anew
@@ -166,5 +204,6 @@ class StatusCronTest {
         //the reports are deferred in the monitors: one Mono each, subscribed by every run
         assertThat(report.subscribeCount()).isEqualTo(2);
         assertThat(guardReport.subscribeCount()).isEqualTo(2);
+        assertThat(decision.subscribeCount()).isEqualTo(2);
     }
 }

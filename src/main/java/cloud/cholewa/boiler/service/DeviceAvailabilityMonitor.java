@@ -1,5 +1,6 @@
 package cloud.cholewa.boiler.service;
 
+import cloud.cholewa.boiler.client.CallFailure;
 import cloud.cholewa.boiler.client.ShellyCall;
 import cloud.cholewa.boiler.client.ShellyCallListener;
 import cloud.cholewa.boiler.config.ShellyMonitorProperties;
@@ -91,8 +92,9 @@ public abstract class DeviceAvailabilityMonitor implements ShellyCallListener {
         answeredInPass.add(call);
     }
 
+    //a silent failure and an answered one are failures alike here: either leaves the device undriven
     @Override
-    public synchronized void recordFailure(final ShellyCall call) {
+    public synchronized void recordFailure(final ShellyCall call, final CallFailure failure) {
         final Instant now = clock.instant();
 
         failedInPass.add(call);
@@ -220,7 +222,15 @@ public abstract class DeviceAvailabilityMonitor implements ShellyCallListener {
 
     private String reminderText(final Instant since, final Instant now) {
         return device.subject() + " is still failing calls - since " + time(since) + " (" + span(since, now) + ")."
-            + device.consequence();
+            + device.consequence() + reminderNote();
+    }
+
+    /**
+     * What a reminder adds about the outage beyond the consequence, a sentence with its leading space, or
+     * nothing. Read when the reminder is written, at the end of a pass.
+     */
+    protected String reminderNote() {
+        return "";
     }
 
     private String recoveryText(final Instant since, final Instant until) {

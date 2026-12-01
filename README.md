@@ -59,8 +59,26 @@ proven to work again — see [Messaging](#messaging).
 
 The Pro 4 is powered through a **power guard** — a Shelly Plus 1PM in series before it, whose relay can
 cut the power of a hung Pro 4 for 15 s. Every control pass ends with a read of the guard, after the three
-devices, so a slow or failing guard never delays them (HAS-558; the service only reads it — cutting is a
-later task). The guard is watched the same way as the Pro 4, with messages of its own.
+devices, so a slow or failing guard never delays them (HAS-558). The guard is watched the same way as the
+Pro 4, with messages of its own.
+
+At the end of every pass the service **decides whether the power of the Pro 4 is to be cut** (HAS-559,
+`boiler.power-guard.*`) — for now **a dry run**: it logs and publishes "would cut the power now", and never
+switches the guard (the cut itself is HAS-560). A cut is due when the Pro 4 said nothing at all — no connection,
+no answer in time — to every call of `silent-passes` (3) passes in a row, the guard answered in the same pass
+with its relay on, and the service has run for `warm-up` (5 min). A Pro 4 that answers with an error is alive and
+never a reason. Attempts of one outage: the second `second-attempt-after` (10 min) after the first, the third
+`third-attempt-after` (30 min) after the second; at most 3 per outage and 6 per 24 h, and the hourly reminder about
+the Pro 4 says when they are used up. An outage ends with a pass in which the Pro 4 answered every call. The
+counters live in memory: a restart resets them.
+
+| Property | Value | Description |
+|---|---|---|
+| `boiler.power-guard.enabled` | `false` | only `false` exists yet — `true` is refused at the start until HAS-560 builds the cut |
+| `boiler.power-guard.silent-passes` | `3` (3–10) | passes in a row in which the Pro 4 said nothing to any call |
+| `boiler.power-guard.warm-up` | `5m` (5 min – 1 h) | how long the service runs before it decides anything; a bare number is minutes |
+| `boiler.power-guard.second-attempt-after` | `10m` (10 min – 6 h) | the wait after the first attempt of an outage |
+| `boiler.power-guard.third-attempt-after` | `30m` (10 min – 6 h) | the wait after the second |
 
 ## Run locally
 
@@ -94,6 +112,10 @@ The control pass runs every minute on the pool of the scheduler and is bounded: 
 ended after 3 minutes - a call hung on a dead connection - is cut off with a WARN, and the next one runs
 (HAS-306).
 
+The state lives in the memory of one instance, so the Deployment in `deployment-tools` runs **one replica with
+the `Recreate` strategy** (since HAS-559): a rolling update had the old and the new pod drive the same relays for
+a few seconds. Never scale it.
+
 ## API
 
 All paths are served under the `/home/boiler` base path (`spring.webflux.base-path`). From
@@ -119,6 +141,7 @@ exchange, its queues and bindings are pre-declared by the RabbitMQ infrastructur
 | they still fail, every `reminder-interval` (1 h) | `category=alert`, `level=warn` | plain text, the same with the time that has passed |
 | a reported device gets through a pass in which what had failed works again — or it answers and nothing has failed for `offline-after` | `category=info`, `level=info` | plain text: from when to when its calls failed |
 | the reads of the power guard have been failing for `offline-after` (5 min), in every pass; a reminder every `reminder-interval`; an info when it answers again | the same as for the Pro 4 | plain text naming the power guard: the Shelly of the furnace cannot be restarted automatically |
+| the decision on the power of the Pro 4 says a cut is due (the dry run of HAS-559) | `category=alert`, `level=warn` | plain text: for how many passes the Pro 4 said nothing, "would cut the power now (attempt n)", and that the guard is not switched |
 
 Every message also carries `env` (`prod`, `dev` in the `local` profile), the other header the
 exchange routes by. A notification counts as sent only when the broker confirmed it **and**

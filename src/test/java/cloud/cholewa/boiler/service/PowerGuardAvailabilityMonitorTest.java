@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import cloud.cholewa.boiler.client.CallFailure;
 import cloud.cholewa.boiler.client.ShellyCall;
 import cloud.cholewa.boiler.config.ShellyMonitorProperties;
 import cloud.cholewa.commons.notification.NotificationPublishException;
@@ -143,7 +144,7 @@ class PowerGuardAvailabilityMonitorTest {
     }
 
     private void failedPass() {
-        sut.recordFailure(ShellyCall.STATUS);
+        sut.recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
         sut.report().as(StepVerifier::create).verifyComplete();
     }
 
