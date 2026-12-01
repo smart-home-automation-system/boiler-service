@@ -16,7 +16,8 @@ review.
 - Calls: `water-service` (`GET /home/water/status/active`) and `heating-service`
   (`GET /home/heating/status/active`) directly over the cluster network, the Shelly Pro 4
   on the LAN over HTTP, and since HAS-558 its **power guard** (FURNACE GUARD, a Plus 1PM in series
-  before the Pro 4, `shelly.actor.plus.guard.*`) - read only, `GET /rpc/Switch.GetStatus?id=0`.
+  before the Pro 4, `shelly.actor.plus.guard.*`) - read in every pass, `GET /rpc/Switch.GetStatus?id=0`, and
+  switched since HAS-560 (`Switch.Set`, below).
 - Runs as **one replica with the `Recreate` strategy** (`deployment-tools/workshop/boiler-service.yaml`, since
   HAS-559): during the rolling update of 1.5.0 the old and the new pod drove the same relays for a few seconds.
 - Is called by: anything outside the cluster through `api-gateway-service`
@@ -219,9 +220,9 @@ guard brings the power back by itself). Its settings and the first cuts by hand 
 it by its address (`shelly.actor.plus.guard.host` / `port`; `localhost:1` in `test`, pinned by
 `BoilerServiceApplicationTest`).
 
-- **This service only reads it** (HAS-558) and decides when it would cut in a dry run (HAS-559, below); the cut and
-  the check of the return are HAS-560. Never add a call that switches the guard outside that task - an "off"
-  powers the furnace and both pumps off.
+- **Only `PowerCutService` switches it** (HAS-560, below), through the two commands of `ShellyClient`
+  (`cutPowerGuard`, `switchPowerGuardOn`). Never add another call that switches the guard - an "off" powers the
+  furnace and both pumps off.
 - **Read in every pass, last**: `PowerGuardService.readPowerGuard` is the fourth step of
   `controlBoilerDevices`, after the furnace, with its own `onErrorResume` - a slow or failing guard can
   neither delay nor cancel the three devices (`BoilerServiceTest`). Unlike the Pro 4 it is read every pass,
@@ -241,12 +242,14 @@ it by its address (`shelly.actor.plus.guard.host` / `port`; `localhost:1` in `te
   consequence), each subclass logging under its own name. `StatusCron` closes both after the bound, together
   (`Mono.when`), so a hanging broker holds the end of a pass for 30 s, not 60.
 
-## The decision to cut the power of the Pro 4 (HAS-559, a dry run)
+## The cut of the power of the Pro 4 (HAS-559 the decision, HAS-560 the cut)
 
 The Pro 4 (fw 2.2.0) sometimes hangs right after a switch-off of the furnace and the pump: no ping, no RPC, until its
-power is cut. `PowerCutRule` decides when that is due, `PowerCutService` acts on it - **only logs and publishes yet**:
-`boiler.power-guard.enabled` must be `false` (`@AssertFalse` refuses `true` at the start until HAS-560 builds the cut,
-so a manifest cannot read as a guard that works).
+power is cut. `PowerCutRule` decides when that is due, `PowerCutService` acts on it. `boiler.power-guard.enabled`
+switches the guard: `true` in the manifest of the cluster (`BOILER_POWERGUARD_ENABLED`, since 1.7.0), `false` - the
+default of `application.yaml`, so that no run outside the cluster switches it - a dry run that only logs and publishes
+"would cut the power now" / "would switch it on now". **The owner enabled it without waiting for a real hang to judge
+the dry run** (2026-12-01: hangs can be weeks apart; he watches it in daily use, a problem becomes a new task).
 
 - **Silent, not failed.** `ShellyCallListener.recordFailure` carries a `CallFailure`: `SILENT` (a
   `WebClientRequestException`, an `IOException` - connect timeout, refused, reset, premature close - or a timeout of
@@ -261,7 +264,8 @@ so a manifest cannot read as a guard that works).
   one with any answer resets the count; one without a call of the Pro 4 says nothing (its status is cached for a
   minute). A cut is due after `silent-passes` (3, 3-10) silent passes in a row, with the guard answering in the same
   pass with `output: true`, the pod up for `warm-up` (5 min). Held, with the reason logged at INFO: the guard silent
-  (both devices silent - a cut changes nothing), its relay off, the warm-up, the limits. Attempts: the second
+  (both devices silent - a cut changes nothing), its relay off within a minute of a cut (otherwise it is a `RESTORE`,
+  below), the warm-up, the limits. Attempts: the second
   `second-attempt-after` (10 min) after the first, the third `third-attempt-after` (30 min) after the second, at most 3
   per outage and 6 per 24 h; the count of silent passes starts anew after an attempt. **An outage ends with a pass that
   proves the Pro 4** - called, every call answered; an error status keeps it open. A due cut counts as an attempt at
@@ -270,9 +274,28 @@ so a manifest cannot read as a guard that works).
   up." (`DeviceAvailabilityMonitor.reminderNote()`).
 - **In the pass**: `StatusCron` runs `PowerCutService.decide()` after the reports of the monitors - an alert about the
   Pro 4 is never held up by it - outside the bound of the pass, so a cut pass still closes the pass of the rule. It is
-  deferred (`Mono.fromCallable`), bounded at 30 s (`PowerCutService.LIMIT`) and never signals an error. A due cut is a
-  WARN line and a warn notification "would cut the power now (attempt n)"; a warn that did not get through is not
-  repeated.
+  deferred (`Mono.fromCallable`), bounded at 45 s (`PowerCutService.LIMIT`: a command to the guard, 15 s at most, and
+  the confirm of a publish, 10 s) and never signals an error. A notification that did not get through is not repeated.
+- **The cut** (HAS-560): `GET /rpc/Switch.Set?id=0&on=false&toggle_after=15` (`ShellyClient.CUT_SECONDS`, the same as
+  the `auto_on` delay of the guard) - one command the guard reverses itself, so the service never sends "on" for the
+  heating to get its power back. **Never retried** (no retry in the client or the service; a test pins one request): a
+  call that failed may have been carried out, so the rule hears of the cut (`recordCut`) as the command goes out,
+  whatever the answer. The answer is `SwitchSetReply` (`was_on`; `{}` is a failure), heard by the monitor of the guard
+  as a `COMMAND`. A warn "its power is cut for 15 s now (attempt n of 3)", or "sent, but not confirmed - it may have
+  been carried out".
+- **The return** (HAS-560): the first pass after a cut in which the Pro 4 answers anything (an error status too - it has
+  power and runs) is a `RETURNED` judgement - an info "answers again after the power cut (attempt n): it said nothing
+  from HH:mm to HH:mm (m min)", from the first silent call of the silence (3 silent passes are below the 5 min of its
+  monitor, so its alert may never have been due). Told once; never without a cut.
+- **The Pro 4 starts with every output off** (`initial_state: off`, a rule of the guard): nothing is written to
+  `BoilerConfig` at a cut - state comes from an answer alone - and none is needed: after 3 silent passes every cached
+  entry is older than a minute, so the next pass reads the three outputs and turns on what is needed (1-2 minutes
+  without heat).
+- **A guard read off** (`RESTORE`, HAS-560): read off in a pass with no cut of this service in the last minute
+  (`PowerCutRule.RESTORE_AFTER`), the guard is switched on (`Switch.Set?id=0&on=true`, never retried) with a warn; it wins
+  over every other verdict of the pass. Accepted with the task: the rule knows only its own cuts, so a cut by hand read
+  by a pass within its 15 s is cut short, and a guard that stays off (an overpower trip) is switched on with a warn in
+  every pass - the guard is no maintenance switch (its `auto_on` makes it none anyway).
 - **State in memory**, like the rest: a restart resets the counters (accepted, owner); the warm-up keeps a pod that
   restarts from deciding at once.
 - `PowerGuardProperties` (`boiler.power-guard.*`): a bare duration is minutes, `warm-up` 5 min - 1 h, the two waits

@@ -12,6 +12,7 @@ public class ShellyConfig {
 
     private static final String RELAY_PATH = "relay/";
     private static final String SWITCH_STATUS_PATH = "rpc/Switch.GetStatus";
+    private static final String SWITCH_SET_PATH = "rpc/Switch.Set";
 
     @Value("${shelly.actor.pro.boiler.host}")
     private String boilerHost;
@@ -32,6 +33,11 @@ public class ShellyConfig {
 
     public UriBuilder getGuardStatusUriBuilder(final UriBuilder uriBuilder) {
         return uriBuilder.scheme("http").host(guardHost).port(guardPort).path(SWITCH_STATUS_PATH).queryParam("id", 0);
+    }
+
+    //HAS-560: the relay of the guard is switched by the decision on the power of the Pro 4 alone
+    public UriBuilder getGuardSetUriBuilder(final UriBuilder uriBuilder) {
+        return uriBuilder.scheme("http").host(guardHost).port(guardPort).path(SWITCH_SET_PATH).queryParam("id", 0);
     }
 
     public UriBuilder getControlUriBuilder(final UriBuilder uriBuilder, BoilerDeviceType boilerDeviceType) {

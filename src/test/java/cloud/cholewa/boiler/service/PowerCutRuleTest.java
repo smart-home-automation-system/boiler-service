@@ -110,14 +110,111 @@ class PowerCutRuleTest {
         assertThat(closePass().verdict()).isEqualTo(PowerCutJudgement.Verdict.HELD);
     }
 
-    //the Pro 4 has no power at all: cutting it again would not help
+    //the Pro 4 has no power at all: cutting it again would not help. Within a minute of a cut it is the cut itself
     @Test
-    void should_hold_the_cut_when_the_relay_of_the_guard_is_off() {
+    void should_hold_the_cut_when_the_relay_of_the_guard_is_off_right_after_a_cut() {
         hungPasses(2);
+        sut.recordCut(1);
         sut.recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
         sut.recordGuardOutput(false);
 
         assertThat(closePass()).isEqualTo(PowerCutJudgement.held(3, "the relay of the power guard is off"));
+    }
+
+    //HAS-560: off with no cut of this service behind it - the Pro 4 has no power for no reason: switch it on
+    @Test
+    void should_restore_the_guard_found_off_with_no_cut_behind_it() {
+        hungPasses(2);
+        sut.recordFailure(ShellyCall.STATUS, CallFailure.SILENT);
+        sut.recordGuardOutput(false);
+
+        assertThat(closePass()).isEqualTo(PowerCutJudgement.restore(3));
+    }
+
+    //the status of the Pro 4 may be cached: the guard is read in every pass, and judged in every pass
+    @Test
+    void should_restore_the_guard_found_off_in_a_pass_that_did_not_call_the_pro_4() {
+        sut.recordGuardOutput(false);
+
+        assertThat(closePass()).isEqualTo(PowerCutJudgement.restore(0));
+    }
+
+    //a cut 10:07; the guard read off at 10:07:30 is the cut, at 10:08:30 it is not
+    @Test
+    void should_restore_the_guard_found_off_a_minute_after_a_cut() {
+        hungPasses(3);
+        sut.recordCut(1);
+
+        clock.advance(Duration.ofSeconds(30));
+        sut.recordGuardOutput(false);
+        assertThat(closePass().verdict()).isEqualTo(PowerCutJudgement.Verdict.NONE);
+
+        sut.recordGuardOutput(false);
+        assertThat(closePass().verdict()).isEqualTo(PowerCutJudgement.Verdict.RESTORE);
+    }
+
+    @Test
+    void should_not_restore_the_guard_that_is_on() {
+        sut.recordGuardOutput(true);
+
+        assertThat(closePass()).isEqualTo(PowerCutJudgement.none());
+    }
+
+    //HAS-560: silent from the first silent call of 10:05 (the clock of the calls), cut at 10:07, back at 10:08
+    @Test
+    void should_tell_the_return_of_the_pro_4_after_a_cut_with_its_silence() {
+        final Instant silentSince = clock.instant();
+        hungPasses(3);
+        sut.recordCut(1);
+
+        assertThat(answeringPass())
+            .isEqualTo(PowerCutJudgement.returned(1, silentSince, Instant.parse("2026-12-01T09:08:00Z")));
+    }
+
+    //an error status is a Pro 4 that has power and runs: it is back, though the outage of the attempts goes on
+    @Test
+    void should_tell_the_return_of_the_pro_4_that_answered_with_an_error() {
+        hungPasses(3);
+        sut.recordCut(1);
+        sut.recordFailure(ShellyCall.STATUS, CallFailure.ANSWERED);
+        sut.recordGuardOutput(true);
+
+        assertThat(closePass().verdict()).isEqualTo(PowerCutJudgement.Verdict.RETURNED);
+    }
+
+    //the return is told once; and without a cut an answer after a silence is nothing to tell
+    @Test
+    void should_tell_the_return_once_and_never_without_a_cut() {
+        hungPasses(2);
+        assertThat(answeringPass()).isEqualTo(PowerCutJudgement.none());
+
+        hungPasses(3);
+        sut.recordCut(1);
+        assertThat(answeringPass().verdict()).isEqualTo(PowerCutJudgement.Verdict.RETURNED);
+        assertThat(answeringPass()).isEqualTo(PowerCutJudgement.none());
+    }
+
+    //a second cut while the Pro 4 is still silent: the return names the latest, the silence starts at the first
+    @Test
+    void should_tell_the_return_after_the_latest_of_several_cuts() {
+        final Instant silentSince = clock.instant();
+        hungPasses(3);
+        sut.recordCut(1);
+        hungPasses(10);
+        sut.recordCut(2);
+
+        assertThat(answeringPass())
+            .isEqualTo(PowerCutJudgement.returned(2, silentSince, Instant.parse("2026-12-01T09:18:00Z")));
+    }
+
+    //a pass that did not call the Pro 4 shows nothing of its return
+    @Test
+    void should_not_tell_the_return_in_a_pass_that_did_not_call_the_pro_4() {
+        hungPasses(3);
+        sut.recordCut(1);
+        sut.recordGuardOutput(true);
+
+        assertThat(closePass()).isEqualTo(PowerCutJudgement.none());
     }
 
     //a pod that has just started has seen too little of the silence: built at 10:00, it may cut from 10:05
@@ -250,6 +347,12 @@ class PowerCutRuleTest {
         sut.recordAnswer(ShellyCall.COMMAND);
         sut.recordGuardOutput(true);
         assertThat(closePass()).isEqualTo(PowerCutJudgement.none());
+    }
+
+    private PowerCutJudgement answeringPass() {
+        sut.recordAnswer(ShellyCall.STATUS);
+        sut.recordGuardOutput(true);
+        return closePass();
     }
 
     private PowerCutJudgement closePass() {

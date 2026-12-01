@@ -89,8 +89,9 @@ boiler:
     reminder-interval: 1h
   # when the power of a hung Pro 4 is cut through its power guard (HAS-559): the Pro 4 silent to every call for
   # silent-passes passes in a row, the guard on and answering, the pod up for warm-up. A bare duration is minutes.
-  # A dry run: "enabled" is false and refused otherwise - the service reports "would cut the power now", the cut
-  # itself is HAS-560
+  # "enabled" switches the guard (HAS-560): the cut, and a guard found off switched back on. False here - a dry
+  # run that only reports it - so that no run outside the cluster switches it; the manifest of the cluster sets
+  # BOILER_POWERGUARD_ENABLED=true
   power-guard:
     enabled: false
     silent-passes: 3
@@ -110,8 +111,8 @@ shelly:
         furnace: 0
         hot-water: 1
         heating: 2
-    # the power guard of the Pro 4 above (HAS-558): a Plus 1PM in series before it, read in every pass,
-    # never switched by this service yet. The address is reserved in UniFi
+    # the power guard of the Pro 4 above (HAS-558): a Plus 1PM in series before it, read in every pass and
+    # switched only by the decision on the power of the Pro 4 (HAS-560). The address is reserved in UniFi
     plus.guard:
       host: 10.78.30.237
       port: 80
