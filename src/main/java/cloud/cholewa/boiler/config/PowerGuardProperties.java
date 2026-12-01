@@ -1,6 +1,5 @@
 package cloud.cholewa.boiler.config;
 
-import jakarta.validation.constraints.AssertFalse;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
@@ -15,10 +14,10 @@ import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 
 /**
- * When the power of a hung Pro 4 is cut through its power guard (HAS-559, epic HAS-556).<br>
- * {@code enabled} - whether a due cut is carried out. Only {@code false} exists yet: the service decides and
- * reports "would cut the power now", the cut itself is HAS-560, and a manifest that already says {@code true}
- * is refused at the start rather than read as a guard that works.<br>
+ * When the power of a hung Pro 4 is cut through its power guard (HAS-559, HAS-560, epic HAS-556).<br>
+ * {@code enabled} - whether the guard is switched: a due cut carried out, a guard found off switched back on.
+ * {@code false} (the default) is a dry run that only reports what it would do; the manifest of the cluster
+ * says {@code true}.<br>
  * {@code silentPasses} - how many passes in a row the Pro 4 has to say nothing at all to every call.<br>
  * {@code warmUp} - how long the pod runs before it may decide anything: the silence it has seen so far is
  * too short to judge.<br>
@@ -29,7 +28,6 @@ import java.time.temporal.ChronoUnit;
 @Validated
 @ConfigurationProperties(prefix = "boiler.power-guard")
 public record PowerGuardProperties(
-    @AssertFalse(message = "must be false: the cut of the power is not built yet (HAS-560)")
     @DefaultValue("false") boolean enabled,
     @Min(3) @Max(10) @DefaultValue("3") int silentPasses,
     @NotNull @DurationMin(minutes = 5) @DurationMax(hours = 1)

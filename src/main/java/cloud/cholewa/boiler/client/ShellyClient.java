@@ -22,12 +22,17 @@ import static cloud.cholewa.boiler.model.BoilerDeviceType.HOT_WATER;
 @Component
 public class ShellyClient {
 
+    //how long a cut takes the power of the Pro 4 away (HAS-560) - the auto_on delay of the guard is the same,
+    //so a guard that missed the timer still turns itself back on
+    public static final int CUT_SECONDS = 15;
+
     //the one field each answer is read for. JSON of any other shape decodes all the same, into
     //an object of nulls - "{}" from a portal or another device on the address - and would pass
     //for a relay that is off
     private static final Predicate<ShellyPro4StatusResponse> HAS_OUTPUT = status -> status.getOutput() != null;
     private static final Predicate<Relay> HAS_STATE = relay -> relay.getIson() != null;
     private static final Predicate<SwitchStatus> GUARD_HAS_OUTPUT = status -> status.getOutput() != null;
+    private static final Predicate<SwitchSetReply> GUARD_WAS_SET = reply -> reply.wasOn() != null;
 
     private final ShellyConfig shellyConfig;
     private final WebClient shellyWebClient;
@@ -51,7 +56,8 @@ public class ShellyClient {
         this.cutListener = cutListener;
     }
 
-    //HAS-558: only ever a read - the guard is never switched here. The same WebClient and timeouts as the Pro 4
+    //HAS-558: a read. The same WebClient and timeouts as the Pro 4; the guard is switched by the two commands
+    //below alone (HAS-560), and only by PowerCutService
     public Mono<SwitchStatus> getPowerGuardStatus() {
         return shellyWebClient
             .get()
@@ -64,6 +70,47 @@ public class ShellyClient {
                 ShellyCall.STATUS,
                 GUARD_HAS_OUTPUT,
                 "Error fetching power guard status"
+            ));
+    }
+
+    /**
+     * Cuts the power of the Pro 4 for {@value #CUT_SECONDS} s (HAS-560): one command the guard reverses itself
+     * ({@code toggle_after}), so nothing ever has to send "on" for the furnace to get its power back. Never
+     * retried - neither here nor by the WebClient: a call that failed may have been carried out.
+     */
+    public Mono<SwitchSetReply> cutPowerGuard() {
+        return shellyWebClient
+            .get()
+            .uri(uriBuilder -> shellyConfig.getGuardSetUriBuilder(uriBuilder)
+                .queryParam("on", false)
+                .queryParam("toggle_after", CUT_SECONDS)
+                .build())
+            .retrieve()
+            .bodyToMono(SwitchSetReply.class)
+            .transform(call -> watched(
+                call,
+                List.of(guardListener),
+                ShellyCall.COMMAND,
+                GUARD_WAS_SET,
+                "Error cutting the power of the boiler room Shelly"
+            ));
+    }
+
+    /** Switches the relay of the guard back on (HAS-560) - found off with no cut of this service behind it. */
+    public Mono<SwitchSetReply> switchPowerGuardOn() {
+        return shellyWebClient
+            .get()
+            .uri(uriBuilder -> shellyConfig.getGuardSetUriBuilder(uriBuilder)
+                .queryParam("on", true)
+                .build())
+            .retrieve()
+            .bodyToMono(SwitchSetReply.class)
+            .transform(call -> watched(
+                call,
+                List.of(guardListener),
+                ShellyCall.COMMAND,
+                GUARD_WAS_SET,
+                "Error switching the power guard on"
             ));
     }
 

@@ -149,6 +149,103 @@ class ShellyClientTest {
         verifyNoInteractions(callListener);
     }
 
+    //HAS-560: one command the guard reverses itself - the answer of a Plus 1PM to Switch.Set
+    @Test
+    @SneakyThrows
+    void should_cut_the_power_of_the_pro_4_for_15_seconds() {
+        mockWebServer.enqueue(new MockResponse.Builder()
+            .code(HttpStatus.OK.value())
+            .addHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+            .body("{\"was_on\":true}")
+            .build()
+        );
+
+        sut.cutPowerGuard()
+            .as(StepVerifier::create)
+            .assertNext(reply -> assertThat(reply.wasOn()).isTrue())
+            .verifyComplete();
+
+        assertThat(mockWebServer.takeRequest().getTarget()).isEqualTo("/rpc/Switch.Set?id=0&on=false&toggle_after=15");
+        assertThat(mockWebServer.getRequestCount()).isOne();
+        verify(guardListener).recordAnswer(ShellyCall.COMMAND);
+        verifyNoMoreInteractions(guardListener);
+        verifyNoInteractions(callListener, cutListener);
+    }
+
+    //never retried: a cut that failed may have been carried out
+    @Test
+    void should_not_retry_a_cut_that_failed() {
+        mockWebServer.enqueue(new MockResponse.Builder().code(HttpStatus.INTERNAL_SERVER_ERROR.value()).build());
+        mockWebServer.enqueue(new MockResponse.Builder()
+            .code(HttpStatus.OK.value())
+            .addHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+            .body("{\"was_on\":true}")
+            .build()
+        );
+
+        sut.cutPowerGuard()
+            .as(StepVerifier::create)
+            .verifyErrorSatisfies(throwable -> assertThat(throwable)
+                .isInstanceOf(BoilerException.class)
+                .hasMessage("Error cutting the power of the boiler room Shelly"));
+
+        assertThat(mockWebServer.getRequestCount()).isOne();
+        verify(guardListener).recordFailure(ShellyCall.COMMAND, CallFailure.ANSWERED);
+        verifyNoInteractions(callListener, cutListener);
+    }
+
+    //"{}" is not the answer of a Shelly to a command: never read as a cut carried out
+    @Test
+    void should_not_take_an_answer_that_is_not_one_for_a_cut() {
+        mockWebServer.enqueue(new MockResponse.Builder()
+            .code(HttpStatus.OK.value())
+            .addHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+            .body("{}")
+            .build()
+        );
+
+        sut.cutPowerGuard()
+            .as(StepVerifier::create)
+            .verifyError(BoilerException.class);
+
+        verify(guardListener).recordFailure(ShellyCall.COMMAND, CallFailure.ANSWERED);
+    }
+
+    //HAS-560: the guard found off with no cut behind it - switched on, no timer
+    @Test
+    @SneakyThrows
+    void should_switch_the_power_guard_on() {
+        mockWebServer.enqueue(new MockResponse.Builder()
+            .code(HttpStatus.OK.value())
+            .addHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+            .body("{\"was_on\":false}")
+            .build()
+        );
+
+        sut.switchPowerGuardOn()
+            .as(StepVerifier::create)
+            .assertNext(reply -> assertThat(reply.wasOn()).isFalse())
+            .verifyComplete();
+
+        assertThat(mockWebServer.takeRequest().getTarget()).isEqualTo("/rpc/Switch.Set?id=0&on=true");
+        verify(guardListener).recordAnswer(ShellyCall.COMMAND);
+        verifyNoInteractions(callListener, cutListener);
+    }
+
+    @Test
+    void should_not_retry_switching_the_power_guard_on() {
+        mockWebServer.enqueue(new MockResponse.Builder().code(HttpStatus.INTERNAL_SERVER_ERROR.value()).build());
+
+        sut.switchPowerGuardOn()
+            .as(StepVerifier::create)
+            .verifyErrorSatisfies(throwable -> assertThat(throwable)
+                .isInstanceOf(BoilerException.class)
+                .hasMessage("Error switching the power guard on"));
+
+        assertThat(mockWebServer.getRequestCount()).isOne();
+        verify(guardListener).recordFailure(ShellyCall.COMMAND, CallFailure.ANSWERED);
+    }
+
     //and a call of the Pro 4 is never heard by the monitor of the guard
     @Test
     void should_not_tell_the_listener_of_the_guard_about_a_call_of_the_pro_4() {

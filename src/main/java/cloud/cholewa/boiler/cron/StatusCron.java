@@ -40,8 +40,8 @@ public class StatusCron {
     //The reports close the pass of the monitors even when the bound cut the pass: inside the bound they would
     //be cancelled with it, and the calls of the cut pass would be counted into the next one. Each is bounded
     //on its own (30 s) and signals no error; the two run together, so the end of the pass waits 30 s at most.
-    //Then the decision on the power of the Pro 4 (HAS-559), bounded at 30 s and signalling no error as well:
-    //after the reports, so an alert about the Pro 4 is never held up by it
+    //Then the decision on the power of the Pro 4 (HAS-559) and its cut (HAS-560), bounded at 45 s and signalling
+    //no error as well: after the reports, so an alert about the Pro 4 is never held up by it
     @Scheduled(fixedDelayString = "PT1m", initialDelayString = "PT10s")
     public Mono<Void> updateStatus() {
         return ScheduledPass.bounded("boiler control pass", LIMIT, this::controlPass)

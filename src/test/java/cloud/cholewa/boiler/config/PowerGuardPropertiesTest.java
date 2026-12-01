@@ -48,12 +48,12 @@ class PowerGuardPropertiesTest {
             });
     }
 
-    //the cut itself is HAS-560: a manifest that says "true" must not read as a guard that works
+    //HAS-560: the cut is built - the manifest of the cluster switches it on
     @Test
-    void should_refuse_to_carry_out_the_cut_yet() {
+    void should_carry_out_the_cut_when_enabled() {
         contextRunner
             .withPropertyValues("boiler.power-guard.enabled=true")
-            .run(context -> assertThat(context).hasFailed());
+            .run(context -> assertThat(context.getBean(PowerGuardProperties.class).enabled()).isTrue());
     }
 
     @ParameterizedTest(name = "{0}={1} is refused")

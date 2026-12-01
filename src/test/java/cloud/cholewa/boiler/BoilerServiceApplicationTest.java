@@ -149,7 +149,7 @@ class BoilerServiceApplicationTest {
         assertThat(ReflectionTestUtils.getField(shellyAvailabilityMonitor, "powerCutRule")).isSameAs(powerCutRule);
     }
 
-    //the limits of application.yaml, and a dry run: the guard is never switched by this release
+    //the limits of application.yaml, and a dry run outside the cluster: only its manifest switches the guard
     @Test
     void should_decide_the_power_cut_in_a_dry_run_with_the_limits_of_the_task() {
         assertThat(powerGuardProperties.enabled()).isFalse();
