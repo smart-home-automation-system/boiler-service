@@ -63,8 +63,14 @@ devices, so a slow or failing guard never delays them (HAS-558). The guard is wa
 Pro 4, with messages of its own.
 
 At the end of every pass the service **decides whether the power of the Pro 4 is to be cut** (HAS-559,
-`boiler.power-guard.*`) — for now **a dry run**: it logs and publishes "would cut the power now", and never
-switches the guard (the cut itself is HAS-560). A cut is due when the Pro 4 said nothing at all — no connection,
+`boiler.power-guard.*`) and, with `enabled: true` (the manifest of the cluster, HAS-560), **cuts it**: one
+`Switch.Set?id=0&on=false&toggle_after=15` to the guard, which turns itself back on after 15 s — never retried, a
+call that failed may have been carried out. The Pro 4 starts with every output off and the next pass turns on what
+is needed (1–2 minutes without heat); when it answers again, an info says for how long it said nothing. A guard
+read off with no cut of this service in the last minute is switched back on (`Switch.Set?id=0&on=true`) with a
+warn - so the guard is no maintenance switch, and a cut by hand may be cut short by a pass that reads it. With
+`enabled: false` (the default outside the cluster) it is a dry run that only reports what it would do. A cut is
+due when the Pro 4 said nothing at all — no connection,
 no answer in time — to every call of `silent-passes` (3) passes in a row, the guard answered in the same pass
 with its relay on, and the service has run for `warm-up` (5 min). A Pro 4 that answers with an error is alive and
 never a reason. Attempts of one outage: the second `second-attempt-after` (10 min) after the first, the third
@@ -74,7 +80,7 @@ counters live in memory: a restart resets them.
 
 | Property | Value | Description |
 |---|---|---|
-| `boiler.power-guard.enabled` | `false` | only `false` exists yet — `true` is refused at the start until HAS-560 builds the cut |
+| `boiler.power-guard.enabled` | `false` | whether the guard is switched (the cut, and a guard found off switched on); `false` is a dry run. The cluster sets `true` (`BOILER_POWERGUARD_ENABLED`) |
 | `boiler.power-guard.silent-passes` | `3` (3–10) | passes in a row in which the Pro 4 said nothing to any call |
 | `boiler.power-guard.warm-up` | `5m` (5 min – 1 h) | how long the service runs before it decides anything; a bare number is minutes |
 | `boiler.power-guard.second-attempt-after` | `10m` (10 min – 6 h) | the wait after the first attempt of an outage |
@@ -141,7 +147,10 @@ exchange, its queues and bindings are pre-declared by the RabbitMQ infrastructur
 | they still fail, every `reminder-interval` (1 h) | `category=alert`, `level=warn` | plain text, the same with the time that has passed |
 | a reported device gets through a pass in which what had failed works again — or it answers and nothing has failed for `offline-after` | `category=info`, `level=info` | plain text: from when to when its calls failed |
 | the reads of the power guard have been failing for `offline-after` (5 min), in every pass; a reminder every `reminder-interval`; an info when it answers again | the same as for the Pro 4 | plain text naming the power guard: the Shelly of the furnace cannot be restarted automatically |
-| the decision on the power of the Pro 4 says a cut is due (the dry run of HAS-559) | `category=alert`, `level=warn` | plain text: for how many passes the Pro 4 said nothing, "would cut the power now (attempt n)", and that the guard is not switched |
+| the power of the Pro 4 is cut (HAS-560) | `category=alert`, `level=warn` | plain text: for how many passes the Pro 4 said nothing, "its power is cut for 15 s now (attempt n of 3)" - or that the cut was sent but not confirmed and may have been carried out |
+| the Pro 4 answers again after a cut | `category=info`, `level=info` | plain text: the attempt, and from when to when it said nothing to any call |
+| the guard was read off with no cut of this service in the last minute, and switched on | `category=alert`, `level=warn` | plain text: the Shelly of the furnace had no power, switched on - or that switching it on was not confirmed |
+| with `enabled: false`, a cut or a switch-on is due | `category=alert`, `level=warn` | plain text: "would cut the power now (attempt n)" / "would switch it on now", and that the guard is not switched |
 
 Every message also carries `env` (`prod`, `dev` in the `local` profile), the other header the
 exchange routes by. A notification counts as sent only when the broker confirmed it **and**
