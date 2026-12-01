@@ -14,8 +14,9 @@ review.
 ## Role in the system
 
 - Calls: `water-service` (`GET /home/water/status/active`) and `heating-service`
-  (`GET /home/heating/status/active`) directly over the cluster network, and the Shelly Pro 4
-  on the LAN over HTTP.
+  (`GET /home/heating/status/active`) directly over the cluster network, the Shelly Pro 4
+  on the LAN over HTTP, and since HAS-558 its **power guard** (FURNACE GUARD, a Plus 1PM in series
+  before the Pro 4, `shelly.actor.plus.guard.*`) - read only, `GET /rpc/Switch.GetStatus?id=0`.
 - Is called by: anything outside the cluster through `api-gateway-service`
   (`/home/boiler/**`); no service inside the cluster calls it.
 - Publishes to: the headers exchange `notification` on the `/notification` virtual host of
@@ -23,11 +24,16 @@ review.
   `notification-service`. It consumes nothing.
 - No database. The `cholewa-commons` R2DBC auto-configuration stays inactive — there is no
   R2DBC on the classpath and no `database.host`; keep it that way.
-- Uses libraries: `cholewa-commons` 1.11.0 (error handling and, since 1.8.0 / HAS-206, the
+- Uses libraries: `cholewa-commons` 2.0.0 (error handling and, since 1.8.0 / HAS-206, the
   notification publisher and the name of the RabbitMQ connection), `smart-home-sdk`
-  1.12.0 (`SystemActiveReply` only), `shelly-client` 2.1.0 (`Relay`, `ShellyPro4StatusResponse`; its own
-  clients and MQTT decoder are switched off - `shelly.client.enabled: false`, pinned by
-  `BoilerServiceApplicationTest`: the device is driven by `ShellyClient`).
+  1.28.0 (`SystemActiveReply` only), `shelly-client` 2.7.0 (`Relay`, `ShellyPro4StatusResponse`, and
+  `SwitchStatus` for the power guard; its own clients and MQTT decoder are switched off -
+  `shelly.client.enabled: false`, pinned by `BoilerServiceApplicationTest`: the devices are called by
+  `ShellyClient`).
+- Spring Boot 4.2.0 since HAS-558: the classic RabbitMQ support is `spring-boot-starter-rabbitmq` and
+  `org.springframework.boot.rabbitmq.autoconfigure` (`RabbitTemplateCustomizer` of `RabbitConfig`) -
+  `cholewa-commons` 2.0.0 needs it, the two move together. The Maven plugins the parent manages carry no
+  version of their own (only `tidy-maven-plugin` does).
 - One endpoint: `GET /home/boiler/status`, a read of the in-memory state.
 
 ## The control pass — what must not be broken
@@ -35,14 +41,15 @@ review.
 `StatusCron.updateStatus` runs with `fixedDelay` one minute (10 s initial delay), so a slow
 pass postpones the next one instead of overlapping with it. A pass queries both services, then
 `BoilerService.controlBoilerDevices` drives the devices **in a fixed order: hot water pump,
-heating pump, furnace**.
+heating pump, furnace** - and then, as the last step, **reads the power guard** (HAS-558, below).
 
 - **The pass is bounded** (HAS-306, `ScheduledPass.bounded` of `cholewa-commons` 1.11.0, `StatusCron.LIMIT`
   3 min): Spring blocks a scheduler thread until a reactive fixed-delay pass completes, and a pass hung on
   a dead connection stopped every task of blinds-service for 1.5 h on 2026-10-22 - here it would leave
   the furnace as it is. **The bound is above the fixed delay on purpose**: a pass may legitimately take
   about two minutes (the two flags at 15 s, six Shelly calls at 15 s each - connect and response - and
-  30 s for a notification), and a pass cut while it drives the furnace is worse than a late one;
+  the read of the power guard at 15 s since HAS-558; the reports, 30 s, run after the bound), and a pass
+  cut while it drives the furnace is worse than a late one;
   `fixedDelay` never lets two passes overlap, so the bound only ends a pass that will never end. The
   pass is built anew for every run (`StatusCronTest` subscribes twice). **The report of the monitor runs
   after the bound**, not inside it: a cut pass still closes the pass of the monitor (otherwise its calls
@@ -81,7 +88,8 @@ heating pump, furnace**.
 ## The Shelly monitor — telling the household the device is gone (HAS-109)
 
 A Shelly that stops answering used to show only in the log, as three skipped steps a minute,
-while the furnace kept the state it was left in. `ShellyAvailabilityMonitor` turns that into
+while the furnace kept the state it was left in. `ShellyAvailabilityMonitor` (since HAS-558 a subclass of
+`DeviceAvailabilityMonitor`, which holds every rule below; the power guard has the second subclass) turns that into
 notifications: an **alert** (`error`) once its calls have been failing for
 `boiler.shelly-monitor.offline-after` (5 min), a **reminder** (`warn`) every
 `reminder-interval` (1 h) while it lasts, one **info** when the device answers again. The
@@ -198,6 +206,37 @@ unnoticed. "Urgent" means the red alert on Discord — an SMS waits for the SMS 
   off. `BoilerServiceApplicationTest` pins that the connection factory carries it.
 - `ShellyMonitorProperties` has a unit and both bounds: a bare number is minutes, `offline-after`
   2 min – 1 h, `reminder-interval` 5 min – 24 h.
+
+## The power guard (HAS-558, epic HAS-556)
+
+FURNACE GUARD (a Shelly Plus 1PM, `shellyplus1pm-441793a6d23c`, address reserved in UniFi) is wired in
+series before the Pro 4: its relay feeds it, so a hung Pro 4 can be powered off for 15 s (`auto_on` of the
+guard brings the power back by itself). Its settings and the first cuts by hand are in
+`deployment-tools/scripts/shelly/devices.md`. No MQTT and no registry entry, on purpose: the service reaches
+it by its address (`shelly.actor.plus.guard.host` / `port`; `localhost:1` in `test`, pinned by
+`BoilerServiceApplicationTest`).
+
+- **This service only reads it** (HAS-558). Deciding when to cut is HAS-559 (a dry run first), the cut and the
+  check of the return HAS-560. Never add a call that switches the guard outside those tasks - an "off"
+  powers the furnace and both pumps off.
+- **Read in every pass, last**: `PowerGuardService.readPowerGuard` is the fourth step of
+  `controlBoilerDevices`, after the furnace, with its own `onErrorResume` - a slow or failing guard can
+  neither delay nor cancel the three devices (`BoilerServiceTest`). Unlike the Pro 4 it is read every pass,
+  not once a minute of cache: the read is what shows it is reachable.
+- **`ShellyClient.getPowerGuardStatus`** goes through `watched(...)` like every call of the Pro 4 - the same
+  `shellyWebClient`, timeouts and ERROR line of a failure - but tells **a listener of its own**: the client has
+  two (`callListener` for the Pro 4, `guardListener` for the guard, by `@Qualifier`), so a failing guard never
+  counts against the Pro 4 nor the other way round. Its answer is `SwitchStatus` of `shelly-client`, read for
+  `output` (`{}` is a failure, not a guard that is off).
+- **State**: `BoilerConfig.powerGuard`, written from an answer alone; `GET /home/boiler/status` shows
+  `powerGuard` (`output`, `lastMessage`) and leaves it out until the guard answered once - an unread guard is
+  not one that is off. A failed read keeps the last state with its time.
+- **Its monitor** is `PowerGuardAvailabilityMonitor`: the rules and limits of the Pro 4 monitor (below), its
+  own words - "The power guard of the boiler room has been failing calls since ... The Shelly of the furnace
+  cannot be restarted automatically." The two monitors are one class, `DeviceAvailabilityMonitor`,
+  parameterised by `MonitoredDevice` (the subject of a message, the label of the ERROR line, the
+  consequence), each subclass logging under its own name. `StatusCron` closes both after the bound, together
+  (`Mono.when`), so a hanging broker holds the end of a pass for 30 s, not 60.
 
 ## Errors
 

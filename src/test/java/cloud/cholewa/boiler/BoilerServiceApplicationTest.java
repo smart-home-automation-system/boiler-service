@@ -1,12 +1,15 @@
 package cloud.cholewa.boiler;
 
+import cloud.cholewa.boiler.client.ShellyClient;
 import cloud.cholewa.boiler.config.ShellyMonitorProperties;
+import cloud.cholewa.boiler.service.PowerGuardAvailabilityMonitor;
 import cloud.cholewa.boiler.service.ShellyAvailabilityMonitor;
 import cloud.cholewa.commons.notification.NotificationProperties;
 import cloud.cholewa.commons.notification.NotificationPublisher;
 import cloud.cholewa.shelly.http.ShellyGen1Client;
 import cloud.cholewa.shelly.http.ShellyRpcClient;
 import org.junit.jupiter.api.Test;
+import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.connection.CachingConnectionFactory;
 import org.springframework.amqp.rabbit.connection.ConnectionNameStrategy;
 import org.springframework.amqp.rabbit.core.RabbitOperations;
@@ -44,6 +47,10 @@ class BoilerServiceApplicationTest {
     private NotificationProperties notificationProperties;
     @Autowired
     private ShellyAvailabilityMonitor shellyAvailabilityMonitor;
+    @Autowired
+    private PowerGuardAvailabilityMonitor powerGuardAvailabilityMonitor;
+    @Autowired
+    private ShellyClient shellyClient;
 
     @Test
     void contextLoads() {
@@ -94,7 +101,7 @@ class BoilerServiceApplicationTest {
         assertThat(connectionFactory.isPublisherConfirms()).isTrue();
         assertThat(connectionFactory.isPublisherReturns()).isTrue();
         assertThat(connectionFactory.getVirtualHost()).isEqualTo("/notification");
-        assertThat(rabbitTemplate.isMandatoryFor(new org.springframework.amqp.core.Message(new byte[0]))).isTrue();
+        assertThat(rabbitTemplate.isMandatoryFor(new Message(new byte[0]))).isTrue();
         assertThat(ReflectionTestUtils.getField(rabbitTemplate, "observationEnabled")).isEqualTo(true);
         assertThat(ReflectionTestUtils.getField(rabbitTemplate, "returnsCallback")).isNotNull();
     }
@@ -114,6 +121,27 @@ class BoilerServiceApplicationTest {
         assertThat(applicationContext.getBeansOfType(RabbitOperations.class).values())
             .containsExactly(rabbitTemplate);
         assertThat(ReflectionTestUtils.getField(publisher, "rabbitOperations")).isSameAs(rabbitTemplate);
+    }
+
+    //HAS-558: two monitors, one per device, each publishing with the library - and the client tells each the
+    //calls of its own device: the calls of the guard never count against the Pro 4, nor the other way round
+    @Test
+    void should_hear_the_calls_of_the_pro_4_and_of_its_power_guard_apart() {
+        final NotificationPublisher publisher =
+            applicationContext.getBean("cholewaNotificationPublisher", NotificationPublisher.class);
+
+        assertThat(ReflectionTestUtils.getField(shellyClient, "callListener")).isSameAs(shellyAvailabilityMonitor);
+        assertThat(ReflectionTestUtils.getField(shellyClient, "guardListener")).isSameAs(powerGuardAvailabilityMonitor);
+        assertThat(ReflectionTestUtils.getField(powerGuardAvailabilityMonitor, "notificationPublisher"))
+            .isSameAs(publisher);
+    }
+
+    //the guard is read like the Pro 4 is driven: never the real device from a test
+    @Test
+    void should_point_the_power_guard_at_a_dead_address_in_tests() {
+        assertThat(applicationContext.getEnvironment().getProperty("shelly.actor.plus.guard.host"))
+            .isEqualTo("localhost");
+        assertThat(applicationContext.getEnvironment().getProperty("shelly.actor.plus.guard.port")).isEqualTo("1");
     }
 
     //where the notifications go and how long the broker is given: the exchange and the 10 s are

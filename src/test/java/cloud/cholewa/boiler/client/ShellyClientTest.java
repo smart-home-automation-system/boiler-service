@@ -1,5 +1,9 @@
 package cloud.cholewa.boiler.client;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import cloud.cholewa.boiler.config.ShellyConfig;
 import cloud.cholewa.boiler.infrastructure.error.BoilerException;
 import cloud.cholewa.shelly.model.Relay;
@@ -10,6 +14,7 @@ import mockwebserver3.MockWebServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -17,14 +22,19 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.test.StepVerifier;
 
-import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 class ShellyClientTest {
 
+
     private final ShellyCallListener callListener = mock(ShellyCallListener.class);
+    private final ShellyCallListener guardListener = mock(ShellyCallListener.class);
+    private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
 
     private MockWebServer mockWebServer;
     private ShellyClient sut;
@@ -34,6 +44,8 @@ class ShellyClientTest {
     void setUp() {
         mockWebServer = new MockWebServer();
         mockWebServer.start();
+        logs.start();
+        ((Logger) LoggerFactory.getLogger(ShellyClient.class)).addAppender(logs);
 
         ShellyConfig config = new ShellyConfig();
 
@@ -42,13 +54,107 @@ class ShellyClientTest {
         ReflectionTestUtils.setField(config, "relayFurnace", "0");
         ReflectionTestUtils.setField(config, "relayWaterPump", "1");
         ReflectionTestUtils.setField(config, "relayHeating", "2");
+        ReflectionTestUtils.setField(config, "guardHost", mockWebServer.getHostName());
+        ReflectionTestUtils.setField(config, "guardPort", mockWebServer.getPort());
 
-        sut = new ShellyClient(config, WebClient.create(), callListener);
+        sut = new ShellyClient(config, WebClient.create(), callListener, guardListener);
     }
 
     @AfterEach
     void tearDown() {
         mockWebServer.close();
+        ((Logger) LoggerFactory.getLogger(ShellyClient.class)).detachAppender(logs);
+    }
+
+    //HAS-558: the answer of the Plus 1PM as the guard of the boiler room sends it, its timer fields included
+    @Test
+    @SneakyThrows
+    void should_read_the_power_guard() {
+        mockWebServer.enqueue(new MockResponse.Builder()
+            .code(HttpStatus.OK.value())
+            .addHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+            .body("""
+                {"id":0,"source":"timer","output":true,"timer_started_at":1764583176.12,"timer_duration":15.00,
+                 "apower":1.2,"voltage":231.4,"freq":50.0,"current":0.012,
+                 "aenergy":{"total":12.345,"by_minute":[0.0,0.0,0.0],"minute_ts":1764583200},
+                 "ret_aenergy":{"total":0.000,"by_minute":[0.0,0.0,0.0],"minute_ts":1764583200},
+                 "temperature":{"tC":38.1,"tF":100.6}}
+                """)
+            .build()
+        );
+
+        sut.getPowerGuardStatus()
+            .as(StepVerifier::create)
+            .assertNext(status -> assertThat(status.getOutput()).isTrue())
+            .verifyComplete();
+
+        assertThat(mockWebServer.takeRequest().getTarget()).isEqualTo("/rpc/Switch.GetStatus?id=0");
+        verify(guardListener).recordAnswer(ShellyCall.STATUS);
+        verifyNoMoreInteractions(guardListener);
+        verifyNoInteractions(callListener);
+    }
+
+    //the guard has a monitor of its own: its failures must never count against the Pro 4, and the other way
+    //round. A failed read is logged at ERROR, like every failed call of the Pro 4
+    @Test
+    void should_tell_the_listener_of_the_guard_alone_that_the_guard_failed() {
+        mockWebServer.enqueue(new MockResponse.Builder()
+            .code(HttpStatus.INTERNAL_SERVER_ERROR.value())
+            .build()
+        );
+
+        sut.getPowerGuardStatus()
+            .as(StepVerifier::create)
+            .verifyErrorSatisfies(throwable -> assertThat(throwable)
+                .isInstanceOf(BoilerException.class)
+                .hasMessage("Error fetching power guard status"));
+
+        verify(guardListener).recordFailure(ShellyCall.STATUS);
+        verifyNoMoreInteractions(guardListener);
+        verifyNoInteractions(callListener);
+        assertThat(logs.list)
+            .extracting(ILoggingEvent::getLevel, ILoggingEvent::getFormattedMessage)
+            .containsExactly(tuple(Level.ERROR, "Error fetching power guard status"));
+    }
+
+    //"{}" - another device on the address, a portal - decodes into a switch of nulls, not one that is off
+    @Test
+    void should_tell_the_listener_of_the_guard_that_its_answer_was_not_one() {
+        mockWebServer.enqueue(new MockResponse.Builder()
+            .code(HttpStatus.OK.value())
+            .addHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+            .body("{}")
+            .build()
+        );
+
+        sut.getPowerGuardStatus().as(StepVerifier::create).verifyError(BoilerException.class);
+
+        verify(guardListener).recordFailure(ShellyCall.STATUS);
+        verifyNoMoreInteractions(guardListener);
+    }
+
+    @Test
+    void should_tell_the_listener_of_the_guard_that_the_guard_is_unreachable() {
+        mockWebServer.close();
+
+        sut.getPowerGuardStatus().as(StepVerifier::create).verifyError(BoilerException.class);
+
+        verify(guardListener).recordFailure(ShellyCall.STATUS);
+        verifyNoInteractions(callListener);
+    }
+
+    //and a call of the Pro 4 is never heard by the monitor of the guard
+    @Test
+    void should_not_tell_the_listener_of_the_guard_about_a_call_of_the_pro_4() {
+        mockWebServer.enqueue(new MockResponse.Builder()
+            .code(HttpStatus.INTERNAL_SERVER_ERROR.value())
+            .build()
+        );
+
+        sut.getFurnaceStatus().as(StepVerifier::create).verifyError(BoilerException.class);
+
+        verify(callListener).recordFailure(ShellyCall.STATUS);
+        verifyNoInteractions(guardListener);
     }
 
     //the listener decides when the household is told the device is gone, from these two signals
