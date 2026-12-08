@@ -98,6 +98,10 @@ boiler:
     warm-up: 5m
     second-attempt-after: 10m
     third-attempt-after: 30m
+  # HAS-571: the power in watts at and above which the enabled output of the furnace means the burner is on
+  # (about 1.5 W enabled and idle, about 12 W burning); 3-11
+  furnace:
+    burning-from: 8
 
 shelly:
   # shelly-client >= 2.0.0 brings its own clients and MQTT decoder; this service keeps its ShellyClient

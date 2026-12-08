@@ -2,13 +2,16 @@ package cloud.cholewa.boiler.service;
 
 import cloud.cholewa.boiler.client.ShellyClient;
 import cloud.cholewa.boiler.config.BoilerConfig;
+import cloud.cholewa.boiler.config.FurnaceProperties;
 import cloud.cholewa.boiler.model.LastMessage;
 import cloud.cholewa.shelly.model.Relay;
-import cloud.cholewa.shelly.model.ShellyPro4StatusResponse;
+import cloud.cholewa.shelly.model.SwitchStatus;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Answers;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -33,15 +36,19 @@ class FurnaceServiceTest {
     @Mock(answer = Answers.RETURNS_SMART_NULLS)
     private ShellyClient shellyClient;
 
-    @InjectMocks
     private FurnaceService sut;
+
+    @BeforeEach
+    void setUp() {
+        sut = new FurnaceService(boilerConfig, shellyClient, new FurnaceProperties(8));
+    }
 
     @Test
     void should_control_furnace_when_last_message_is_null() {
         boilerConfig.getFurnace().setLastMessage(null);
 
         when(shellyClient.getFurnaceStatus())
-            .thenReturn(Mono.just(ShellyPro4StatusResponse.builder().output(true).build()));
+            .thenReturn(Mono.just(SwitchStatus.builder().output(true).build()));
 
         when(shellyClient.controlFurnace(anyBoolean()))
             .thenReturn(Mono.just(Relay.builder().ison(true).build()));
@@ -105,7 +112,7 @@ class FurnaceServiceTest {
         boilerConfig.getHeating().setWorking(true);
 
         when(shellyClient.getFurnaceStatus())
-            .thenReturn(Mono.just(ShellyPro4StatusResponse.builder().output(false).build()));
+            .thenReturn(Mono.just(SwitchStatus.builder().output(false).build()));
 
         when(shellyClient.controlFurnace(true))
             .thenReturn(Mono.just(Relay.builder().ison(true).build()));
@@ -129,7 +136,7 @@ class FurnaceServiceTest {
         boilerConfig.getWater().setWorking(true);
 
         when(shellyClient.getFurnaceStatus())
-            .thenReturn(Mono.just(ShellyPro4StatusResponse.builder().output(false).build()));
+            .thenReturn(Mono.just(SwitchStatus.builder().output(false).build()));
 
         when(shellyClient.controlFurnace(true))
             .thenReturn(Mono.just(Relay.builder().ison(true).build()));
@@ -172,7 +179,7 @@ class FurnaceServiceTest {
         boilerConfig.getFurnace().setWorking(true);
 
         when(shellyClient.getFurnaceStatus())
-            .thenReturn(Mono.just(ShellyPro4StatusResponse.builder().output(true).build()));
+            .thenReturn(Mono.just(SwitchStatus.builder().output(true).build()));
 
         when(shellyClient.controlFurnace(false))
             .thenReturn(Mono.just(Relay.builder().ison(false).build()));
@@ -212,7 +219,7 @@ class FurnaceServiceTest {
         boilerConfig.getFurnace().setLastMessage(oldMessage());
 
         when(shellyClient.getFurnaceStatus())
-            .thenReturn(Mono.just(ShellyPro4StatusResponse.builder().output(false).build()));
+            .thenReturn(Mono.just(SwitchStatus.builder().output(false).build()));
 
         sut.controlFurnace()
             .as(StepVerifier::create)
@@ -264,6 +271,119 @@ class FurnaceServiceTest {
         verifyNoMoreInteractions(shellyClient);
 
         assertThat(boilerConfig.getFurnace().isWorking()).isTrue();
+    }
+
+    //HAS-571: about 12 W is the burner on, about 1.5 W the furnace enabled and idle; the threshold is 8 W
+    @ParameterizedTest(name = "{0} W is burning: {1}")
+    @CsvSource({
+        "12.3, true",
+        "8.0, true",
+        "7.9, false",
+        "1.5, false",
+        "0.0, false"
+    })
+    void should_tell_burning_from_the_power_of_the_enabled_output(final double power, final boolean burning) {
+        boilerConfig.getFurnace().setLastMessage(oldMessage());
+        boilerConfig.getHeating().setWorking(true);
+
+        when(shellyClient.getFurnaceStatus())
+            .thenReturn(Mono.just(SwitchStatus.builder().output(true).apower(power).build()));
+
+        sut.controlFurnace()
+            .as(StepVerifier::create)
+            .verifyComplete();
+
+        verify(shellyClient, never()).controlFurnace(anyBoolean());
+        assertThat(boilerConfig.getFurnace().isWorking()).isTrue();
+        assertThat(boilerConfig.getFurnace().getBurning()).isEqualTo(burning);
+    }
+
+    @Test
+    void should_read_not_burning_when_the_output_is_off() {
+        boilerConfig.getFurnace().setLastMessage(oldMessage());
+        boilerConfig.getFurnace().setBurning(true);
+
+        when(shellyClient.getFurnaceStatus())
+            .thenReturn(Mono.just(SwitchStatus.builder().output(false).apower(0.0).build()));
+
+        sut.controlFurnace()
+            .as(StepVerifier::create)
+            .verifyComplete();
+
+        assertThat(boilerConfig.getFurnace().getBurning()).isFalse();
+    }
+
+    @Test
+    void should_not_know_burning_when_the_enabled_output_sends_no_power() {
+        boilerConfig.getFurnace().setLastMessage(oldMessage());
+        boilerConfig.getFurnace().setBurning(true);
+        boilerConfig.getHeating().setWorking(true);
+
+        when(shellyClient.getFurnaceStatus())
+            .thenReturn(Mono.just(SwitchStatus.builder().output(true).build()));
+
+        sut.controlFurnace()
+            .as(StepVerifier::create)
+            .verifyComplete();
+
+        assertThat(boilerConfig.getFurnace().getBurning()).isNull();
+    }
+
+    @Test
+    void should_not_know_burning_before_the_first_read() {
+        assertThat(new BoilerConfig().getFurnace().getBurning()).isNull();
+    }
+
+    @Test
+    void should_not_know_burning_after_a_switch_on_until_the_next_read() {
+        boilerConfig.getFurnace().setLastMessage(newMessage());
+        boilerConfig.getFurnace().setWorking(false);
+        boilerConfig.getFurnace().setBurning(false);
+        boilerConfig.getHeating().setWorking(true);
+
+        when(shellyClient.controlFurnace(true))
+            .thenReturn(Mono.just(Relay.builder().ison(true).build()));
+
+        sut.controlFurnace()
+            .as(StepVerifier::create)
+            .verifyComplete();
+
+        verify(shellyClient, never()).getFurnaceStatus();
+        assertThat(boilerConfig.getFurnace().getBurning()).isNull();
+    }
+
+    @Test
+    void should_read_not_burning_after_a_switch_off() {
+        boilerConfig.getFurnace().setLastMessage(newMessage());
+        boilerConfig.getFurnace().setWorking(true);
+        boilerConfig.getFurnace().setBurning(true);
+
+        when(shellyClient.controlFurnace(false))
+            .thenReturn(Mono.just(Relay.builder().ison(false).build()));
+
+        sut.controlFurnace()
+            .as(StepVerifier::create)
+            .verifyComplete();
+
+        verify(shellyClient, never()).getFurnaceStatus();
+        assertThat(boilerConfig.getFurnace().getBurning()).isFalse();
+    }
+
+    //a failed command leaves the last state with it: written from an answer of the device alone
+    @Test
+    void should_keep_burning_when_the_command_fails() {
+        boilerConfig.getFurnace().setLastMessage(newMessage());
+        boilerConfig.getFurnace().setWorking(true);
+        boilerConfig.getFurnace().setBurning(true);
+
+        when(shellyClient.controlFurnace(false))
+            .thenReturn(Mono.error(new RuntimeException("Test exception")));
+
+        sut.controlFurnace()
+            .as(StepVerifier::create)
+            .verifyError();
+
+        assertThat(boilerConfig.getFurnace().getBurning()).isTrue();
     }
 
     private LastMessage oldMessage() {

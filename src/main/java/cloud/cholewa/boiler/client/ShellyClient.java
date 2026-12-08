@@ -31,7 +31,7 @@ public class ShellyClient {
     //for a relay that is off
     private static final Predicate<ShellyPro4StatusResponse> HAS_OUTPUT = status -> status.getOutput() != null;
     private static final Predicate<Relay> HAS_STATE = relay -> relay.getIson() != null;
-    private static final Predicate<SwitchStatus> GUARD_HAS_OUTPUT = status -> status.getOutput() != null;
+    private static final Predicate<SwitchStatus> SWITCH_HAS_OUTPUT = status -> status.getOutput() != null;
     private static final Predicate<SwitchSetReply> GUARD_WAS_SET = reply -> reply.wasOn() != null;
 
     private final ShellyConfig shellyConfig;
@@ -68,7 +68,7 @@ public class ShellyClient {
                 call,
                 List.of(guardListener),
                 ShellyCall.STATUS,
-                GUARD_HAS_OUTPUT,
+                SWITCH_HAS_OUTPUT,
                 "Error fetching power guard status"
             ));
     }
@@ -154,13 +154,15 @@ public class ShellyClient {
             .transform(call -> watched(call, ShellyCall.COMMAND, HAS_STATE, "Error controlling heating pump"));
     }
 
-    public Mono<ShellyPro4StatusResponse> getFurnaceStatus() {
+    //HAS-571: read as SwitchStatus, whose apower keeps the decimals the device sends - the power of the output
+    //tells a burning furnace from one that is only enabled
+    public Mono<SwitchStatus> getFurnaceStatus() {
         return shellyWebClient
             .get()
             .uri(uriBuilder -> shellyConfig.getStatusUriBuilder(uriBuilder, FURNACE).build())
             .retrieve()
-            .bodyToMono(ShellyPro4StatusResponse.class)
-            .transform(call -> watched(call, ShellyCall.STATUS, HAS_OUTPUT, "Error fetching furnace status"));
+            .bodyToMono(SwitchStatus.class)
+            .transform(call -> watched(call, ShellyCall.STATUS, SWITCH_HAS_OUTPUT, "Error fetching furnace status"));
     }
 
     public Mono<Relay> controlFurnace(final boolean enable) {

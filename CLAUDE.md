@@ -29,8 +29,9 @@ review.
   R2DBC on the classpath and no `database.host`; keep it that way.
 - Uses libraries: `cholewa-commons` 2.0.0 (error handling and, since 1.8.0 / HAS-206, the
   notification publisher and the name of the RabbitMQ connection), `smart-home-sdk`
-  1.28.0 (`SystemActiveReply` only), `shelly-client` 2.7.0 (`Relay`, `ShellyPro4StatusResponse`, and
-  `SwitchStatus` for the power guard; its own clients and MQTT decoder are switched off -
+  1.30.0 (`SystemActiveReply` only), `shelly-client` 2.8.0 (`Relay`, `ShellyPro4StatusResponse` for the two
+  pumps, and `SwitchStatus` for the furnace since HAS-571 and for the power guard; its own clients and MQTT
+  decoder are switched off -
   `shelly.client.enabled: false`, pinned by `BoilerServiceApplicationTest`: the devices are called by
   `ShellyClient`).
 - Spring Boot 4.2.0 since HAS-558: the classic RabbitMQ support is `spring-boot-starter-rabbitmq` and
@@ -88,6 +89,31 @@ heating pump, furnace** - and then, as the last step, **reads the power guard** 
 - The reactive `@Scheduled` method is invoked once and resubscribed for every run. Nothing in
   `updateStatus` is computed while the `Mono` is built — keep time and state reads inside
   operator lambdas or `Mono.defer`, as the services do.
+
+## Burning, not only enabled (HAS-571, epic HAS-570)
+
+Output 0 of the Pro 4PM is the **enable input** of the furnace, not its supply: the relay on means the furnace was
+asked to work, and it decides itself whether to fire (not when it is too hot, for one). The power of the output tells
+the two apart - in 19 856 logged reads (2026-11-18 - 2026-12-02) the output on drew about 1.5 W (pf about 0.57) in
+68 %, 3-8 W in 1 %, about 12 W (pf about 0.94) in 31 %, never above 20 W; the owner (2026-12-02): about 12 W is the
+burner on, gas burning.
+
+- **No new call to the device.** `ShellyClient.getFurnaceStatus` reads the same `Switch.GetStatus` as before, but as
+  `SwitchStatus` (its `apower` is a `Double`; `ShellyPro4StatusResponse.apower` is an `Integer` and would read 1.5 W
+  as 1). `{}` is still a failure (`SWITCH_HAS_OUTPUT`, shared with the power guard). The pumps keep
+  `ShellyPro4StatusResponse`.
+- **The rule** (`FurnaceService.updateBurning`): burning = output on and `apower` >= `boiler.furnace.burning-from`
+  (`FurnaceProperties`, watts, default 8, 3-11 - pinned by `FurnacePropertiesTest`); output off is `false`; output on
+  without `apower` is unknown.
+- **State from an answer alone**, like every device state here: `DeviceStatus.burning` is a `Boolean`, `null` while
+  unknown - before the first read, and after a command that switched the output on until the next read (a command
+  that switched it off writes `false`). A failed read or command keeps the last value with its time; so does a power
+  cut of the Pro 4 (nothing is written at a cut), until the next read - a client judges `burning` together with the
+  age of `lastMessageReply.timestamp`.
+- **`GET /home/boiler/status`** carries `furnace.burning`, left out while unknown and for the pumps (`DeviceStatusReply`
+  is shared, `NON_NULL`) - the contract of the dashboard task HAS-572, pinned by `BoilerControllerTest`.
+- **Not an input of the control pass**: nothing is driven by it, no alert, no history (the states go to a database
+  of their own with HAS-573).
 
 ## The Shelly monitor — telling the household the device is gone (HAS-109)
 

@@ -72,6 +72,32 @@ class BoilerStatusMapperTest {
         assertThat(result.getPowerGuard()).isNull();
     }
 
+    //HAS-571: burning is the furnace's alone, and unknown stays unknown
+    @Test
+    void should_map_burning_of_the_furnace_alone() {
+        BoilerConfig boilerConfig = new BoilerConfig();
+        boilerConfig.getFurnace().setWorking(true);
+        boilerConfig.getFurnace().setBurning(true);
+        boilerConfig.getFurnace().setLastMessage(new LastMessage("Furnace status updated"));
+        boilerConfig.getHeating().setWorking(true);
+        boilerConfig.getHeating().setLastMessage(new LastMessage("Heating message"));
+
+        BoilerStatusReply result = sut.toBoilerStatusReply(boilerConfig);
+
+        assertThat(result.getFurnace().getBurning()).isTrue();
+        assertThat(result.getPumps().get(BoilerDeviceType.HEATING.name().toLowerCase()).getBurning()).isNull();
+        assertThat(result.getPumps().get(BoilerDeviceType.HOT_WATER.name().toLowerCase()).getBurning()).isNull();
+    }
+
+    @Test
+    void should_leave_burning_out_while_not_known() {
+        BoilerConfig boilerConfig = new BoilerConfig();
+        boilerConfig.getFurnace().setWorking(true);
+        boilerConfig.getFurnace().setLastMessage(new LastMessage("Furnace state changed to: true"));
+
+        assertThat(sut.toBoilerStatusReply(boilerConfig).getFurnace().getBurning()).isNull();
+    }
+
     @Test
     void should_map_the_power_guard_once_it_was_read() {
         BoilerConfig boilerConfig = new BoilerConfig();
