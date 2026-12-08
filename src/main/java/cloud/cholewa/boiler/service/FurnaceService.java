@@ -3,6 +3,8 @@ package cloud.cholewa.boiler.service;
 import cloud.cholewa.boiler.client.ShellyClient;
 import cloud.cholewa.boiler.config.BoilerConfig;
 import cloud.cholewa.boiler.config.FurnaceProperties;
+import cloud.cholewa.boiler.history.FurnaceState;
+import cloud.cholewa.boiler.history.FurnaceStateRecorder;
 import cloud.cholewa.boiler.model.DeviceStatus;
 import cloud.cholewa.boiler.model.LastMessage;
 import cloud.cholewa.shelly.model.Relay;
@@ -23,6 +25,7 @@ public class FurnaceService {
     private final BoilerConfig boilerConfig;
     private final ShellyClient shellyClient;
     private final FurnaceProperties furnaceProperties;
+    private final FurnaceStateRecorder furnaceStateRecorder;
 
     public Mono<Void> controlFurnace() {
         return updateFurnaceStatus()
@@ -34,6 +37,9 @@ public class FurnaceService {
             .filter(this::notUpdatedWithinLastMinute)
             .doOnNext(lastMessage -> log.info("Querying furnace status"))
             .flatMap(lastMessage -> shellyClient.getFurnaceStatus())
+            //HAS-573: a read that failed is a furnace whose state is not known - a hang is never counted as burning
+            //or as idle; the error goes on to the skip of the pass
+            .doOnError(throwable -> furnaceStateRecorder.observe(FurnaceState.UNKNOWN))
             .doOnNext(this::updateFurnaceConfig)
             .then();
     }
@@ -55,6 +61,8 @@ public class FurnaceService {
         boilerConfig.getFurnace().setWorking(Boolean.TRUE.equals(response.getOutput()));
         updateBurning(response);
         boilerConfig.getFurnace().setLastMessage(new LastMessage("Furnace status updated"));
+        //HAS-573: the history is told what a read saw, never what a command asked for
+        furnaceStateRecorder.observe(FurnaceState.of(boilerConfig.getFurnace()));
     }
 
     //HAS-571: output 0 is the enable input of the furnace, not its supply - on asks it to work and the furnace

@@ -3,6 +3,8 @@ package cloud.cholewa.boiler.service;
 import cloud.cholewa.boiler.client.ShellyClient;
 import cloud.cholewa.boiler.config.BoilerConfig;
 import cloud.cholewa.boiler.config.FurnaceProperties;
+import cloud.cholewa.boiler.history.FurnaceState;
+import cloud.cholewa.boiler.history.FurnaceStateRecorder;
 import cloud.cholewa.boiler.model.LastMessage;
 import cloud.cholewa.shelly.model.Relay;
 import cloud.cholewa.shelly.model.SwitchStatus;
@@ -21,6 +23,7 @@ import reactor.test.StepVerifier;
 import java.time.LocalDateTime;
 
 import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -35,12 +38,14 @@ class FurnaceServiceTest {
     private BoilerConfig boilerConfig;
     @Mock(answer = Answers.RETURNS_SMART_NULLS)
     private ShellyClient shellyClient;
+    @Mock
+    private FurnaceStateRecorder furnaceStateRecorder;
 
     private FurnaceService sut;
 
     @BeforeEach
     void setUp() {
-        sut = new FurnaceService(boilerConfig, shellyClient, new FurnaceProperties(8));
+        sut = new FurnaceService(boilerConfig, shellyClient, new FurnaceProperties(8), furnaceStateRecorder);
     }
 
     @Test
@@ -247,6 +252,8 @@ class FurnaceServiceTest {
 
         verify(shellyClient, times(1)).getFurnaceStatus();
         verify(shellyClient, never()).controlFurnace(anyBoolean());
+        //HAS-573: a silent Pro 4 is never counted as burning or as idle
+        verify(furnaceStateRecorder).observe(FurnaceState.UNKNOWN);
 
         verifyNoMoreInteractions(shellyClient);
 
@@ -269,20 +276,26 @@ class FurnaceServiceTest {
         verify(shellyClient, times(1)).controlFurnace(anyBoolean());
 
         verifyNoMoreInteractions(shellyClient);
+        verify(furnaceStateRecorder, never()).observe(any());
 
         assertThat(boilerConfig.getFurnace().isWorking()).isTrue();
     }
 
     //HAS-571: about 12 W is the burner on, about 1.5 W the furnace enabled and idle; the threshold is 8 W
+    //HAS-573: the history is told the state of the read
     @ParameterizedTest(name = "{0} W is burning: {1}")
     @CsvSource({
-        "12.3, true",
-        "8.0, true",
-        "7.9, false",
-        "1.5, false",
-        "0.0, false"
+        "12.3, true, BURNING",
+        "8.0, true, BURNING",
+        "7.9, false, IDLE",
+        "1.5, false, IDLE",
+        "0.0, false, IDLE"
     })
-    void should_tell_burning_from_the_power_of_the_enabled_output(final double power, final boolean burning) {
+    void should_tell_burning_from_the_power_of_the_enabled_output(
+        final double power,
+        final boolean burning,
+        final FurnaceState state
+    ) {
         boilerConfig.getFurnace().setLastMessage(oldMessage());
         boilerConfig.getHeating().setWorking(true);
 
@@ -296,6 +309,7 @@ class FurnaceServiceTest {
         verify(shellyClient, never()).controlFurnace(anyBoolean());
         assertThat(boilerConfig.getFurnace().isWorking()).isTrue();
         assertThat(boilerConfig.getFurnace().getBurning()).isEqualTo(burning);
+        verify(furnaceStateRecorder).observe(state);
     }
 
     @Test
@@ -311,6 +325,7 @@ class FurnaceServiceTest {
             .verifyComplete();
 
         assertThat(boilerConfig.getFurnace().getBurning()).isFalse();
+        verify(furnaceStateRecorder).observe(FurnaceState.OFF);
     }
 
     @Test
@@ -327,6 +342,7 @@ class FurnaceServiceTest {
             .verifyComplete();
 
         assertThat(boilerConfig.getFurnace().getBurning()).isNull();
+        verify(furnaceStateRecorder).observe(FurnaceState.UNKNOWN);
     }
 
     @Test
@@ -350,6 +366,8 @@ class FurnaceServiceTest {
 
         verify(shellyClient, never()).getFurnaceStatus();
         assertThat(boilerConfig.getFurnace().getBurning()).isNull();
+        //HAS-573: the history is told what a read saw, never what a command asked for
+        verify(furnaceStateRecorder, never()).observe(any());
     }
 
     @Test
@@ -367,6 +385,7 @@ class FurnaceServiceTest {
 
         verify(shellyClient, never()).getFurnaceStatus();
         assertThat(boilerConfig.getFurnace().getBurning()).isFalse();
+        verify(furnaceStateRecorder, never()).observe(any());
     }
 
     //a failed command leaves the last state with it: written from an answer of the device alone
