@@ -2,8 +2,11 @@ package cloud.cholewa.boiler.service;
 
 import cloud.cholewa.boiler.client.ShellyClient;
 import cloud.cholewa.boiler.config.BoilerConfig;
+import cloud.cholewa.boiler.config.FurnaceProperties;
+import cloud.cholewa.boiler.model.DeviceStatus;
 import cloud.cholewa.boiler.model.LastMessage;
-import cloud.cholewa.shelly.model.ShellyPro4StatusResponse;
+import cloud.cholewa.shelly.model.Relay;
+import cloud.cholewa.shelly.model.SwitchStatus;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -19,6 +22,7 @@ public class FurnaceService {
 
     private final BoilerConfig boilerConfig;
     private final ShellyClient shellyClient;
+    private final FurnaceProperties furnaceProperties;
 
     public Mono<Void> controlFurnace() {
         return updateFurnaceStatus()
@@ -47,9 +51,29 @@ public class FurnaceService {
         return lastMessage.getTimestamp().isBefore(LocalDateTime.now(ZoneId.systemDefault()).minusMinutes(1));
     }
 
-    private void updateFurnaceConfig(final ShellyPro4StatusResponse response) {
+    private void updateFurnaceConfig(final SwitchStatus response) {
         boilerConfig.getFurnace().setWorking(Boolean.TRUE.equals(response.getOutput()));
+        updateBurning(response);
         boilerConfig.getFurnace().setLastMessage(new LastMessage("Furnace status updated"));
+    }
+
+    //HAS-571: output 0 is the enable input of the furnace, not its supply - on asks it to work and the furnace
+    //decides itself whether to fire; about 12 W is the burner on, about 1.5 W the furnace enabled and idle
+    private void updateBurning(final SwitchStatus response) {
+        final DeviceStatus furnace = boilerConfig.getFurnace();
+        if (!Boolean.TRUE.equals(response.getOutput())) {
+            furnace.setBurning(false);
+        } else if (response.getApower() == null) {
+            furnace.setBurning(null);
+        } else {
+            furnace.setBurning(response.getApower() >= furnaceProperties.burningFrom());
+        }
+    }
+
+    //after a command the power is not read yet: an output switched off cannot burn, one switched on is not known
+    //until the next status read
+    private void updateBurningAfterCommand(final Relay relay) {
+        boilerConfig.getFurnace().setBurning(Boolean.TRUE.equals(relay.getIson()) ? null : Boolean.FALSE);
     }
 
     private Mono<Void> setFurnaceState() {
@@ -67,6 +91,7 @@ public class FurnaceService {
             .doOnNext(relay -> {
                 log.info("Enabling furnace");
                 boilerConfig.getFurnace().setWorking(Boolean.TRUE.equals(relay.getIson()));
+                updateBurningAfterCommand(relay);
                 boilerConfig.getFurnace().setLastMessage(new LastMessage("Furnace state changed to: " + relay.getIson()));
             })
             .switchIfEmpty(Mono.fromRunnable(() -> log.info("Furnace is already enabled")))
@@ -80,6 +105,7 @@ public class FurnaceService {
             .doOnNext(relay -> {
                 log.info("Disabling furnace");
                 boilerConfig.getFurnace().setWorking(Boolean.TRUE.equals(relay.getIson()));
+                updateBurningAfterCommand(relay);
                 boilerConfig.getFurnace().setLastMessage(new LastMessage("Furnace state changed to: " + relay.getIson()));
             })
             .switchIfEmpty(Mono.fromRunnable(() -> log.info("Furnace is already disabled")))

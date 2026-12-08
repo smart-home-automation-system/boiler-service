@@ -579,15 +579,19 @@ class ShellyClientTest {
             .verifyErrorSatisfies(throwable -> assertThat(throwable).isInstanceOf(BoilerException.class));
     }
 
+    //HAS-571: the answer of output 0 of the Pro 4PM with the burner on - its power read with the decimals it has
     @Test
+    @SneakyThrows
     void should_get_furnace_status() {
         mockWebServer.enqueue(new MockResponse.Builder()
             .code(HttpStatus.OK.value())
             .addHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
             .body("""
-                {
-                    "output": true
-                }
+                {"id":0,"source":"HTTP_in","output":true,"apower":12.3,"voltage":230.9,"freq":50.0,
+                 "current":0.057,"pf":0.94,
+                 "aenergy":{"total":4521.837,"by_minute":[205.112,206.004,204.981],"minute_ts":1764583200},
+                 "ret_aenergy":{"total":0.000,"by_minute":[0.0,0.0,0.0],"minute_ts":1764583200},
+                 "temperature":{"tC":41.2,"tF":106.2}}
                 """)
             .build()
         );
@@ -596,10 +600,30 @@ class ShellyClientTest {
             .as(StepVerifier::create)
             .assertNext(
                 response -> {
-                    assertThat(response).isInstanceOf(ShellyPro4StatusResponse.class);
                     assertThat(response.getOutput()).isTrue();
+                    assertThat(response.getApower()).isEqualTo(12.3);
                 }
             )
+            .verifyComplete();
+
+        assertThat(mockWebServer.takeRequest().getTarget()).isEqualTo("/rpc/Switch.GetStatus?id=0");
+    }
+
+    //enabled and idle the output draws about 1.5 W: not truncated to 1, as an integer would read it
+    @Test
+    void should_read_the_power_of_an_idle_furnace_with_its_decimals() {
+        mockWebServer.enqueue(new MockResponse.Builder()
+            .code(HttpStatus.OK.value())
+            .addHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+            .body("""
+                {"id":0,"output":true,"apower":1.5,"pf":0.57}
+                """)
+            .build()
+        );
+
+        sut.getFurnaceStatus()
+            .as(StepVerifier::create)
+            .assertNext(response -> assertThat(response.getApower()).isEqualTo(1.5))
             .verifyComplete();
     }
 

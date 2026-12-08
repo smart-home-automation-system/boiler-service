@@ -9,5 +9,7 @@ import lombok.Getter;
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class DeviceStatusReply {
     private boolean isWorking;
+    //HAS-571: the furnace alone, left out while not known and for the pumps - unknown is never "not burning"
+    private Boolean burning;
     private LastMessageReply lastMessageReply;
 }

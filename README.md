@@ -51,6 +51,18 @@ calls. Every HTTP client has a 5 s response timeout, and if `heating-service` or
 `water-service` cannot be reached, the client falls back to `active=false` — an unreachable
 neighbour makes the boiler idle rather than blocked.
 
+The output of the furnace is its **enable input**, not its supply: on asks the furnace to work, and the furnace
+decides itself whether to fire. The power the output draws tells the two apart (HAS-571) — about 1.5 W enabled and
+idle, about 12 W with the burner on. Every status read of the furnace (once a minute, as above) takes its `apower`:
+the furnace is **burning** when the output is on and its power is at or above `boiler.furnace.burning-from` (8 W).
+Like the rest of the state it comes from an answer of the device alone — after a command that switched the output off
+it is not burning, after one that switched it on it is not known until the next read; a failed read keeps the last
+value with its time. Nothing is driven by it.
+
+| Property | Value | Description |
+|---|---|---|
+| `boiler.furnace.burning-from` | `8` (3–11) | the power in watts at and above which the enabled output of the furnace means the burner is on |
+
 The Shelly itself is watched too. When its calls have been failing for five minutes — no
 connection, a timeout, an error status or an answer that is not one, in every control pass —
 (`boiler.shelly-monitor.offline-after`) the service publishes an alert, repeats it every hour
@@ -130,7 +142,7 @@ outside the cluster the service is reached through `api-gateway-service`, which 
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/home/boiler/status` | Current state of the furnace and of both pumps (`hot_water`, `heating`) — each with its working flag and the timestamped message describing the last change; a device the loop has not touched yet comes back as `{"working": false}`, without the message; `powerGuard` (`output` — the relay that feeds the Pro 4 — and the time of the last read in `lastMessage`) once the guard was read, left out before that |
+| `GET` | `/home/boiler/status` | Current state of the furnace and of both pumps (`hot_water`, `heating`) — each with its working flag and the timestamped message describing the last change; a device the loop has not touched yet comes back as `{"working": false}`, without the message; the furnace also carries `burning` (HAS-571) — `true` when its output draws at least `burning-from`, `false` when it draws less or is off — left out while not known (before the first read, and after a switch-on until the next read), never for the pumps; `powerGuard` (`output` — the relay that feeds the Pro 4 — and the time of the last read in `lastMessage`) once the guard was read, left out before that |
 
 Actuator endpoints, including the `readiness` and `liveness` health groups used by the
 Kubernetes probes, live on the management port, not on the application one.
