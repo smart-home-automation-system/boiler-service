@@ -59,6 +59,13 @@ Like the rest of the state it comes from an answer of the device alone — after
 it is not burning, after one that switched it on it is not known until the next read; a failed read keeps the last
 value with its time. Nothing is driven by it.
 
+The **states of the furnace are stored** (HAS-573) in a database of the service's own, `home-automation-boiler`, for
+the charts of the dashboard: the table `furnace_state` gets a row — `off`, `idle` (enabled, the burner off), `burning`
+or `unknown` with the time of the read — **only when the state changed**. A status read that failed is `unknown`, so a
+hung Pro 4 is never counted as burning or as idle. Storing is the last step of every pass, bounded at 10 s, and a
+failing database never fails nor delays the control of the devices: a state not stored is tried again with the next
+pass. The resolution is the one-minute read of the pass; the history starts with the deploy, nothing is backfilled.
+
 | Property | Value | Description |
 |---|---|---|
 | `boiler.furnace.burning-from` | `8` (3–11) | the power in watts at and above which the enabled output of the furnace means the burner is on |
@@ -117,7 +124,21 @@ mvn spring-boot:run -Dspring-boot.run.profiles=local
 > turns them back on within a minute. Override `shelly.actor.pro.boiler.host` unless that is
 > what you want.
 
-No database. Outbound traffic is HTTP to the Shelly Pro 4 in the boiler room, to its power guard and to the two
+`mvn verify` needs a running Docker: the repository test takes a PostgreSQL from Testcontainers.
+
+**The database** (HAS-573): PostgreSQL over R2DBC with a pool of 2 connections (`database.pool.max-size`, the pool of
+`cholewa-commons`), the schema by Flyway (`src/main/resources/db/migration`, over JDBC). It is configured by the
+variables below; the password has no default in any profile — **without it the service does not start**
+(`cholewa.required-properties`).
+
+| Variable | Property | Description |
+|---|---|---|
+| `database-host`, `database-port` | `database.host`, `database.port` | the server (default `localhost:5432`) |
+| `database-name` | `database.name` | `home-automation-boiler` in the cluster |
+| `database-user`, `database-password` | `database.username`, `database.password` | the user of the services; the password is required |
+| `flyway-url` | `spring.flyway.url` | the JDBC URL of the migrations; built from `database.*` when not set |
+
+Other outbound traffic is HTTP to the Shelly Pro 4 in the boiler room, to its power guard and to the two
 sibling services, plus RabbitMQ for the notifications. The addresses come from the
 `shelly.actor.*` (`pro.boiler`, `plus.guard`), `internal.service.*` and `spring.rabbitmq.*` properties; the `local` profile
 points `heating-service`, `water-service` and the broker at `localhost` (6002, 6006, 5672).
@@ -130,7 +151,7 @@ The control pass runs every minute on the pool of the scheduler and is bounded: 
 ended after 3 minutes - a call hung on a dead connection - is cut off with a WARN, and the next one runs
 (HAS-306).
 
-The state lives in the memory of one instance, so the Deployment in `deployment-tools` runs **one replica with
+The control state lives in the memory of one instance (only the history of the furnace is in the database), so the Deployment in `deployment-tools` runs **one replica with
 the `Recreate` strategy** (since HAS-559): a rolling update had the old and the new pod drive the same relays for
 a few seconds. Never scale it.
 

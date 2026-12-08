@@ -24,7 +24,8 @@ public class StatusCron {
     //the scheduler for good in blinds-service on 2026-10-22, and here it would leave the furnace as it is.
     //The bound is above the fixed delay on purpose: a pass may legitimately take about two minutes (the
     //water and heating flags at 15 s, six calls of the Shelly at 15 s each - connect and response - and
-    //one read of the power guard at 15 s since HAS-558: about two minutes, the reports run after the bound),
+    //one read of the power guard at 15 s since HAS-558, and the store of the state of the furnace, bounded at 10 s,
+    //since HAS-573: about two minutes, the reports run after the bound),
     //and a pass cut in the middle of driving the furnace and the pumps is worse than a late one. fixedDelay
     //never lets two passes overlap, so the bound only ends one that will never end on its own; the next pass
     //reads the relays again

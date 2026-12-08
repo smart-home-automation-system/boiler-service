@@ -6,6 +6,7 @@ import cloud.cholewa.boiler.config.ShellyMonitorProperties;
 import cloud.cholewa.boiler.service.PowerCutRule;
 import cloud.cholewa.boiler.service.PowerGuardAvailabilityMonitor;
 import cloud.cholewa.boiler.service.ShellyAvailabilityMonitor;
+import cloud.cholewa.commons.database.DatabaseProperties;
 import cloud.cholewa.commons.notification.NotificationProperties;
 import cloud.cholewa.commons.notification.NotificationPublisher;
 import cloud.cholewa.shelly.http.ShellyGen1Client;
@@ -57,6 +58,8 @@ class BoilerServiceApplicationTest {
     private PowerCutRule powerCutRule;
     @Autowired
     private PowerGuardProperties powerGuardProperties;
+    @Autowired
+    private DatabaseProperties databaseProperties;
 
     @Test
     void contextLoads() {
@@ -67,6 +70,24 @@ class BoilerServiceApplicationTest {
     void should_check_the_password_of_the_broker_at_the_start() {
         assertThat(applicationContext.getEnvironment().getProperty("cholewa.required-properties[0].property"))
             .isEqualTo("spring.rabbitmq.password");
+    }
+
+    //the pool is this service's share of the 47 connections of the managed database (HAS-573); a lost or mistyped key
+    //falls back to the library default without a sound
+    @Test
+    void should_keep_the_connection_pool_at_its_share_of_the_database_budget() {
+        assertThat(databaseProperties.pool().maxSize()).isEqualTo(2);
+    }
+
+    //the password of the database has no default: the start is refused without it (HAS-573); Flyway is off in a context
+    //test, and the pool opens nothing eagerly
+    @Test
+    void should_require_the_password_of_the_database() {
+        assertThat(applicationContext.getEnvironment().getProperty("cholewa.required-properties[1].property"))
+            .isEqualTo("database.password");
+        assertThat(applicationContext.getEnvironment().getProperty("cholewa.required-properties[1].variable"))
+            .isEqualTo("database-password");
+        assertThat(applicationContext.getEnvironment().getProperty("spring.flyway.enabled", Boolean.class)).isFalse();
     }
 
     //the one scheduled pass on a pool of its own, should another task come: with one thread a hung pass

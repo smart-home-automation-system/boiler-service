@@ -25,8 +25,12 @@ review.
 - Publishes to: the headers exchange `notification` on the `/notification` virtual host of
   RabbitMQ (HAS-109) — an alert when the Shelly stops answering, read by
   `notification-service`. It consumes nothing.
-- No database. The `cholewa-commons` R2DBC auto-configuration stays inactive — there is no
-  R2DBC on the classpath and no `database.host`; keep it that way.
+- **A database of its own since HAS-573**: `home-automation-boiler` on the managed PostgreSQL, the history of the
+  states of the furnace (below). R2DBC through the pooled `ConnectionFactory` of `cholewa-commons` (`database.*`,
+  `database.pool.max-size` 2 - pinned by `BoilerServiceApplicationTest`), Flyway over JDBC (`flyway-url`, the key
+  `flyway-url-boiler` of the secret `database`; built from `database.*` when not set). `database-password` has no
+  default in any profile: `cholewa.required-properties` refuses the start without it. Nothing but the history is
+  stored: the control state stays in memory.
 - Uses libraries: `cholewa-commons` 2.0.0 (error handling and, since 1.8.0 / HAS-206, the
   notification publisher and the name of the RabbitMQ connection), `smart-home-sdk`
   1.30.0 (`SystemActiveReply` only), `shelly-client` 2.8.0 (`Relay`, `ShellyPro4StatusResponse` for the two
@@ -45,14 +49,16 @@ review.
 `StatusCron.updateStatus` runs with `fixedDelay` one minute (10 s initial delay), so a slow
 pass postpones the next one instead of overlapping with it. A pass queries both services, then
 `BoilerService.controlBoilerDevices` drives the devices **in a fixed order: hot water pump,
-heating pump, furnace** - and then, as the last step, **reads the power guard** (HAS-558, below).
+heating pump, furnace** - then **reads the power guard** (HAS-558, below) and, as the last step, **stores the state of
+the furnace** (HAS-573, below).
 
 - **The pass is bounded** (HAS-306, `ScheduledPass.bounded` of `cholewa-commons` 1.11.0, `StatusCron.LIMIT`
   3 min): Spring blocks a scheduler thread until a reactive fixed-delay pass completes, and a pass hung on
   a dead connection stopped every task of blinds-service for 1.5 h on 2026-10-22 - here it would leave
   the furnace as it is. **The bound is above the fixed delay on purpose**: a pass may legitimately take
   about two minutes (the two flags at 15 s, six Shelly calls at 15 s each - connect and response - and
-  the read of the power guard at 15 s since HAS-558; the reports, 30 s, run after the bound), and a pass
+  the read of the power guard at 15 s since HAS-558, the store of the state of the furnace at 10 s since HAS-573; the
+  reports, 30 s, run after the bound), and a pass
   cut while it drives the furnace is worse than a late one;
   `fixedDelay` never lets two passes overlap, so the bound only ends a pass that will never end. The
   pass is built anew for every run (`StatusCronTest` subscribes twice). **The report of the monitor runs
@@ -112,8 +118,43 @@ burner on, gas burning.
   age of `lastMessageReply.timestamp`.
 - **`GET /home/boiler/status`** carries `furnace.burning`, left out while unknown and for the pumps (`DeviceStatusReply`
   is shared, `NON_NULL`) - the contract of the dashboard task HAS-572, pinned by `BoilerControllerTest`.
-- **Not an input of the control pass**: nothing is driven by it, no alert, no history (the states go to a database
-  of their own with HAS-573).
+- **Not an input of the control pass**: nothing is driven by it, no alert; its history is the table of HAS-573 (below).
+
+## The history of the furnace (HAS-573, epic HAS-570)
+
+The dashboard charts how long the furnace was enabled and how long its burner worked (HAS-574 the reads, HAS-575 the
+charts), so the states are stored in the database `home-automation-boiler` - one table, `furnace_state` (Flyway V1):
+`id`, `state` (`off` / `idle` / `burning` / `unknown`, a check of the migration) and `changed_at` (the local time of the
+house, `TIMESTAMP`, as in media-service). A state lasts from its row to the next one; the last row is found by `id`,
+never by the time (it goes back an hour once a year). No backfill: the history starts with the deploy of HAS-573.
+
+- **The rule of the writes: a row on a change only.** `FurnaceStateRecorder` keeps the latest state a read saw and the
+  state of the last row; `store()` inserts only when they differ. A new pod reads the last row first, so its first read
+  writes a row only when the furnace is not as the table left it.
+- **The state comes from a status read of the Pro 4 alone** (`FurnaceService` calls `observe(...)`, never after a
+  command): output off is `off`, output on with `burning` true / false is `burning` / `idle`, output on without `apower`
+  is `unknown` (`FurnaceState.of`). **A read that failed is `unknown`**, so a hung Pro 4 is never counted as burning or
+  as idle. The resolution is the read of the pass, one minute: a burner cycle shorter than that can be missed, and a
+  switch-off shows as `off` with the read of the next pass.
+- **The time of a row is the time of the read that first saw the state**, also when it is stored later.
+- **The database never fails nor stalls the pass.** `store()` is the last step of `controlBoilerDevices`, after the
+  devices and the power guard, with its own `onErrorResume`; it is bounded at 10 s (`FurnaceStateRecorder.LIMIT`) and
+  swallows every error itself with a WARN. A state not stored is tried again with the next pass, after a new read of the
+  last row (an insert cut by the bound may have been carried out). Only the latest state is kept: a change seen and
+  changed back while the database is down is lost - accepted, the history is for charts. A store cancelled by the
+  bound of the pass forgets the last row as well (`doOnCancel`). A WARN every pass while the database is down -
+  accepted (Loki), no alert.
+- **A database that is down at the start never stops the start** (`FlywayConfig`, a `FlywayMigrationStrategy`): a
+  failed migration is an ERROR and the service starts without it - with `Recreate` the old pod is already gone, and
+  the furnace must not wait for its history. Once V1 is applied the history only pauses until the database answers.
+  Accepted with it: a broken later migration shows as that ERROR and as failing stores, not as a pod that does not
+  start - read the start log after every release with a migration.
+- **Nothing is written when a pod goes away** (deploy, crash): the last row seems to last through the downtime until
+  the next pod's first read that differs. The reads of HAS-574 take that into account, or accept it.
+- `FurnaceStateRepository` (`DatabaseClient`, a statement each - a pass holds one of the 2 connections for one round
+  trip at a time); `FurnaceStateRepositoryTest` runs it on the table of the migration in a PostgreSQL in Docker.
+- The text of a state is the contract of the table: renaming one needs a migration of the stored rows
+  (`FurnaceStateTest`).
 
 ## The Shelly monitor — telling the household the device is gone (HAS-109)
 
@@ -365,6 +406,12 @@ the first endpoint that calls the Shelly on request.
   same on every machine.
 - Surefire includes only `**/*Test.java` and `**/*IT.java`; a class named `...Tests` is
   silently skipped.
+- **`mvn verify` needs a running Docker** since HAS-573: `FurnaceStateRepositoryTest` takes a PostgreSQL from
+  Testcontainers and migrates it with the Flyway of the service. A context test reaches no database: the `test` document
+  switches Flyway off, and the pool opens nothing eagerly.
+- A migration is rehearsed against a throwaway PostgreSQL in Docker that speaks SSL, never by a local run against
+  production: the jar with every device, both neighbours and the broker at `localhost:1` - done for V1 (HAS-573): the
+  first pass stored `unknown`, a second start stored nothing, the pool connected over TLS.
 
 ## Build & run
 
@@ -376,7 +423,8 @@ the first endpoint that calls the Shelly on request.
 - Run locally: `mvn spring-boot:run -Dspring-boot.run.profiles=local` — application on 6007,
   Actuator on 8007, `heating-service` and `water-service` expected on `localhost:6002` and
   `localhost:6006`. **The Shelly address is the real device in every profile but `test`, so a
-  local run switches the real relays** — ten seconds after the start. It needs
+  local run switches the real relays** — ten seconds after the start. Since HAS-573 it needs `database-password` and
+  the `database-*` variables of a database to talk to (never production from a workstation). It needs
   `rabbitmq-password` in the environment only to publish a notification (the `local` profile has a dummy). With the neighbours not running
   locally both read as "not active", and the pass turns the pumps and the furnace off, against
   the instance in the cluster, which turns them back on within a minute. Start it locally only

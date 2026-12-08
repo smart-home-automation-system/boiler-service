@@ -1,6 +1,7 @@
 package cloud.cholewa.boiler.service;
 
 import cloud.cholewa.boiler.config.BoilerConfig;
+import cloud.cholewa.boiler.history.FurnaceStateRecorder;
 import cloud.cholewa.boiler.mapper.BoilerStatusMapper;
 import cloud.cholewa.boiler.model.BoilerStatusReply;
 import cloud.cholewa.home.model.SystemActiveReply;
@@ -22,6 +23,7 @@ public class BoilerService {
     private final HeatingPumpService heatingPumpService;
     private final FurnaceService furnaceService;
     private final PowerGuardService powerGuardService;
+    private final FurnaceStateRecorder furnaceStateRecorder;
 
     public Mono<BoilerStatusReply> getBoilerStatus() {
         return Mono.fromCallable(() -> boilerStatusMapper.toBoilerStatusReply(boilerConfig))
@@ -36,7 +38,9 @@ public class BoilerService {
             .then(heatingPumpService.controlPump(heatingSystemActiveReply).onErrorResume(skip("heating pump")))
             .then(furnaceService.controlFurnace().onErrorResume(skip("furnace")))
             //last, after the three devices (HAS-558): a slow or failing guard never delays or cancels them
-            .then(powerGuardService.readPowerGuard().onErrorResume(skip("power guard")));
+            .then(powerGuardService.readPowerGuard().onErrorResume(skip("power guard")))
+            //the history of the furnace (HAS-573), after every device: the database can neither delay nor cancel them
+            .then(furnaceStateRecorder.store().onErrorResume(skip("furnace state")));
     }
 
     /**
