@@ -23,7 +23,9 @@ class FurnacePeriodTest {
 
     @Test
     void should_refuse_from_after_to() {
-        assertThatThrownBy(() -> FurnacePeriod.ofDays(DAY, DAY.minusDays(1)))
+        final LocalDate dayBefore = DAY.minusDays(1);
+
+        assertThatThrownBy(() -> FurnacePeriod.ofDays(DAY, dayBefore))
             .isInstanceOf(InvalidPeriodException.class)
             .hasMessage("from 2026-12-09 is after to 2026-12-08");
     }
@@ -31,7 +33,9 @@ class FurnacePeriodTest {
     @Test
     void should_take_at_most_92_days_of_totals() {
         assertThat(FurnacePeriod.ofDays(DAY.minusDays(91), DAY).from()).isEqualTo(DAY.minusDays(91));
-        assertThatThrownBy(() -> FurnacePeriod.ofDays(DAY.minusDays(92), DAY))
+        final LocalDate tooEarly = DAY.minusDays(92);
+
+        assertThatThrownBy(() -> FurnacePeriod.ofDays(tooEarly, DAY))
             .isInstanceOf(InvalidPeriodException.class)
             .hasMessage("A period has at most 92 days, from 2026-09-08 to 2026-12-09 has 93");
     }
@@ -39,7 +43,9 @@ class FurnacePeriodTest {
     @Test
     void should_take_at_most_7_days_of_periods() {
         assertThat(FurnacePeriod.ofHistory(DAY.minusDays(6), DAY).from()).isEqualTo(DAY.minusDays(6));
-        assertThatThrownBy(() -> FurnacePeriod.ofHistory(DAY.minusDays(7), DAY))
+        final LocalDate tooEarly = DAY.minusDays(7);
+
+        assertThatThrownBy(() -> FurnacePeriod.ofHistory(tooEarly, DAY))
             .isInstanceOf(InvalidPeriodException.class)
             .hasMessage("A period has at most 7 days, from 2026-12-02 to 2026-12-09 has 8");
     }
