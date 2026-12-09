@@ -33,7 +33,7 @@ review.
   stored: the control state stays in memory.
 - Uses libraries: `cholewa-commons` 2.0.0 (error handling and, since 1.8.0 / HAS-206, the
   notification publisher and the name of the RabbitMQ connection), `smart-home-sdk`
-  1.30.0 (`SystemActiveReply` only), `shelly-client` 2.8.0 (`Relay`, `ShellyPro4StatusResponse` for the two
+  1.31.0 (`SystemActiveReply` only), `shelly-client` 2.8.0 (`Relay`, `ShellyPro4StatusResponse` for the two
   pumps, and `SwitchStatus` for the furnace since HAS-571 and for the power guard; its own clients and MQTT
   decoder are switched off -
   `shelly.client.enabled: false`, pinned by `BoilerServiceApplicationTest`: the devices are called by
@@ -42,7 +42,8 @@ review.
   `org.springframework.boot.rabbitmq.autoconfigure` (`RabbitTemplateCustomizer` of `RabbitConfig`) -
   `cholewa-commons` 2.0.0 needs it, the two move together. The Maven plugins the parent manages carry no
   version of their own (only `tidy-maven-plugin` does).
-- One endpoint: `GET /home/boiler/status`, a read of the in-memory state.
+- Endpoints: `GET /home/boiler/status`, a read of the in-memory state, and since HAS-574 the two reads of the history
+  of the furnace, `GET /home/boiler/furnace/days` and `/furnace/history` (below).
 
 ## The control pass — what must not be broken
 
@@ -150,11 +151,41 @@ never by the time (it goes back an hour once a year). No backfill: the history s
   Accepted with it: a broken later migration shows as that ERROR and as failing stores, not as a pod that does not
   start - read the start log after every release with a migration.
 - **Nothing is written when a pod goes away** (deploy, crash): the last row seems to last through the downtime until
-  the next pod's first read that differs. The reads of HAS-574 take that into account, or accept it.
+  the next pod's first read that differs. The reads of HAS-574 accept it (below).
 - `FurnaceStateRepository` (`DatabaseClient`, a statement each - a pass holds one of the 2 connections for one round
   trip at a time); `FurnaceStateRepositoryTest` runs it on the table of the migration in a PostgreSQL in Docker.
 - The text of a state is the contract of the table: renaming one needs a migration of the stored rows
   (`FurnaceStateTest`).
+
+## The daily times of the furnace (HAS-574, epic HAS-570)
+
+Two reads of `furnace_state` for the charts of the dashboard (HAS-575), `FurnaceHistoryController` ->
+`FurnaceHistoryService` -> `FurnaceHistoryRepository`. The days are dates of the house (`yyyy-MM-dd`), `from` and `to`
+both included; `FurnacePeriod` bounds them - one day at least, **92 days** for the days, **7 days** for the history -
+and anything else is **400 `INVALID_PERIOD`** (`FurnaceError`, a `DomainExceptionProcessor`; the name is wire contract,
+pinned by `FurnaceErrorTest`). A date that is not a date is a 400 of WebFlux.
+
+- `GET /home/boiler/furnace/days?from=&to=` - per day `date`, `enabledMinutes` (idle and burning), `burningMinutes`,
+  `unknownMinutes` and `burnerStarts` (`FurnaceDayReply`; whole minutes, rounded). A period across midnight is split
+  between its days; a start belongs to the day it started on. **A day the history does not reach is left out** - before
+  the first row, or after today - never answered as zeros; a day inside a long `off` is answered with zeros.
+- `GET /home/boiler/furnace/history?from=&to=` - the periods `start`, `end`, `state` (`FurnacePeriodReply`), the
+  earliest first, cut to the days asked for; the period still open ends at the time of the read.
+- **Straight from the rows** (owner, 2026-12-09): every period of `burning` is a start of the burner. The toggling
+  burning / idle every 2-3 min while the house heats is real cycling of the burner, not the power around the 8 W
+  threshold - the power of output 0 is 1.5 W or 12 W (one read of 715 between 3 and 8 W), and `aenergy.by_minute` of the
+  Pro 4 shows each cycle: about 2 min at 12.5 W, 3 min at 1.5 W, about 12 starts an hour. The burning minutes of the rows
+  agree with that energy within a few per cent (73.5 against 74.4 min on 2026-12-09 05:00-08:10). Nothing is merged.
+- **"Now" is a bind parameter from the clock of the service, never `LOCALTIMESTAMP`**: the session of the managed
+  PostgreSQL runs in UTC while `changed_at` is the local time of the house (a query with `LOCALTIMESTAMP` gave the open
+  period -40 min). A length is counted `AT TIME ZONE` the zone of the clock, so the hour the clocks skip or repeat is
+  counted as it passed, never below zero.
+- The statements read only the rows from the last one at or before the start to the first one at or after the end (by
+  `id`, then the window functions `LEAD` / `LAG` over them); PostgreSQL only - `FurnaceHistoryRepositoryTest` runs them
+  in a PostgreSQL in Docker (the totals of a day, the split at midnight, the open period, the days left out, the hour
+  the clocks skip, the timeline cut to the day).
+- **The downtime of a pod is not visible**: nothing is written while no pod runs, so the last row lasts through it -
+  accepted with HAS-573; a deploy of about a minute moves at most a minute between the states.
 
 ## The Shelly monitor — telling the household the device is gone (HAS-109)
 
@@ -406,7 +437,8 @@ the first endpoint that calls the Shelly on request.
   same on every machine.
 - Surefire includes only `**/*Test.java` and `**/*IT.java`; a class named `...Tests` is
   silently skipped.
-- **`mvn verify` needs a running Docker** since HAS-573: `FurnaceStateRepositoryTest` takes a PostgreSQL from
+- **`mvn verify` needs a running Docker** since HAS-573: `FurnaceStateRepositoryTest` (and since HAS-574
+  `FurnaceHistoryRepositoryTest`) takes a PostgreSQL from
   Testcontainers and migrates it with the Flyway of the service. A context test reaches no database: the `test` document
   switches Flyway off, and the pool opens nothing eagerly.
 - A migration is rehearsed against a throwaway PostgreSQL in Docker that speaks SSL, never by a local run against
