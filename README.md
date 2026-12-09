@@ -66,6 +66,11 @@ hung Pro 4 is never counted as burning or as idle. Storing is the last step of e
 failing database never fails nor delays the control of the devices: a state not stored is tried again with the next
 pass. The resolution is the one-minute read of the pass; the history starts with the deploy, nothing is backfilled.
 
+The **daily times** (HAS-574) are read from those rows as they are: the totals of each day — enabled (idle and
+burning), burning, unknown, and the starts of the burner, every period of burning one — and the periods of a range for
+a timeline. A period across midnight is split between its days, the open one ends at the time of the read, and a day
+the history does not reach is left out rather than answered as zeros.
+
 | Property | Value | Description |
 |---|---|---|
 | `boiler.furnace.burning-from` | `8` (3–11) | the power in watts at and above which the enabled output of the furnace means the burner is on |
@@ -164,6 +169,10 @@ outside the cluster the service is reached through `api-gateway-service`, which 
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/home/boiler/status` | Current state of the furnace and of both pumps (`hot_water`, `heating`) — each with its working flag and the timestamped message describing the last change; a device the loop has not touched yet comes back as `{"working": false}`, without the message; the furnace also carries `burning` (HAS-571) — `true` when its output draws at least `burning-from`, `false` when it draws less or is off — left out while not known (before the first read, and after a switch-on until the next read), never for the pumps; `powerGuard` (`output` — the relay that feeds the Pro 4 — and the time of the last read in `lastMessage`) once the guard was read, left out before that |
+| `GET` | `/home/boiler/furnace/days?from=&to=` | The totals of every day from `from` to `to` (dates, both included, at most 92 days; HAS-574): `[{"date", "enabledMinutes", "burningMinutes", "unknownMinutes", "burnerStarts"}]` — whole minutes; `enabledMinutes` is idle and burning together, `burnerStarts` the periods of burning that started that day; a period across midnight is split between its days, today counts up to the time of the read; a day before the first stored state or after today is left out |
+| `GET` | `/home/boiler/furnace/history?from=&to=` | The periods of the furnace from `from` to `to` (dates, both included, at most 7 days; HAS-574): `[{"start", "end", "state"}]`, the earliest first, `state` one of `off`, `idle`, `burning`, `unknown`; cut to the days asked for, the period still open ending at the time of the read |
+
+A period outside the bounds of a read (`from` after `to`, or too many days) is a `400` with the code `INVALID_PERIOD`.
 
 Actuator endpoints, including the `readiness` and `liveness` health groups used by the
 Kubernetes probes, live on the management port, not on the application one.
